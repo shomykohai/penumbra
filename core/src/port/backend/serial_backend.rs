@@ -11,7 +11,7 @@ use log::error;
 #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
 use nusb::MaybeFuture;
 #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
-use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient};
+use nusb::transfer::{ControlIn, ControlOut};
 use serialport::{ClearBuffer, SerialPort, SerialPortInfo, SerialPortType};
 
 use crate::error::{ConnectionError, Error, Result};
@@ -24,6 +24,8 @@ use crate::port::{
     PORT_OPEN_TIMEOUT,
     PORT_RETRY_INTERVAL,
 };
+#[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+use crate::port::{ControlType, Recipient};
 #[cfg(unix)]
 pub type NativeSerial = serialport::TTYPort;
 #[cfg(windows)]
@@ -60,25 +62,6 @@ impl SerialMTKPort {
             conn_type,
             is_open: false,
         }
-    }
-
-    #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
-    const fn parse_ctrl_type(request_type: u8) -> (ControlType, Recipient) {
-        let control_type = match (request_type >> 5) & 0b11 {
-            0 => ControlType::Standard,
-            1 => ControlType::Class,
-            2 => ControlType::Vendor,
-            _ => ControlType::Standard,
-        };
-
-        let recipient = match request_type & 0b11111 {
-            0 => Recipient::Device,
-            1 => Recipient::Interface,
-            2 => Recipient::Endpoint,
-            _ => Recipient::Other,
-        };
-
-        (control_type, recipient)
     }
 
     #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
@@ -332,7 +315,9 @@ impl MtkPort for SerialMTKPort {
     ) -> Result<()> {
         #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
         if let Some(dev) = self.ensure_ctrl_device() {
-            let (control_type, recipient) = Self::parse_ctrl_type(request_type);
+            let control_type = ControlType::try_from(request_type)?.into();
+            let recipient = Recipient::try_from(request_type)?.into();
+
             if dev
                 .control_out(
                     ControlOut { control_type, recipient, request, value, index, data },
@@ -368,7 +353,9 @@ impl MtkPort for SerialMTKPort {
     ) -> Result<Vec<u8>> {
         #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
         if let Some(dev) = self.ensure_ctrl_device() {
-            let (control_type, recipient) = Self::parse_ctrl_type(request_type);
+            let control_type = ControlType::try_from(request_type)?.into();
+            let recipient = Recipient::try_from(request_type)?.into();
+
             if let Ok(buf) = dev
                 .control_in(
                     ControlIn {

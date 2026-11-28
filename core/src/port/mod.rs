@@ -10,7 +10,7 @@ use std::time::Duration;
 pub use backend::*;
 use enum_dispatch::enum_dispatch;
 
-use crate::error::Result;
+use crate::error::{ConnectionError, Result};
 
 /// Minimum timeout for reading/writing to the port. This is the default one.
 pub const MIN_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -268,4 +268,69 @@ pub trait MtkPort: Send {
         index: u16,
         len: usize,
     ) -> Result<Vec<u8>>;
+}
+
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+pub enum ControlType {
+    Standard,
+    Class,
+    Vendor,
+}
+
+impl TryFrom<u8> for ControlType {
+    type Error = ConnectionError;
+
+    fn try_from(request_type: u8) -> std::result::Result<Self, Self::Error> {
+        match (request_type >> 5) & 0b11 {
+            0 => Ok(Self::Standard),
+            1 => Ok(Self::Class),
+            2 => Ok(Self::Vendor),
+            invalid => Err(ConnectionError::InvalidControlType(invalid)),
+        }
+    }
+}
+
+#[cfg(any(feature = "nusb", feature = "serial-ctrl-transfers"))]
+impl From<ControlType> for nusb::transfer::ControlType {
+    fn from(value: ControlType) -> Self {
+        match value {
+            ControlType::Standard => Self::Standard,
+            ControlType::Class => Self::Class,
+            ControlType::Vendor => Self::Vendor,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+pub enum Recipient {
+    Device,
+    Interface,
+    Endpoint,
+    Other,
+}
+
+impl TryFrom<u8> for Recipient {
+    type Error = ConnectionError;
+
+    fn try_from(request_type: u8) -> std::result::Result<Self, Self::Error> {
+        match request_type & 0b11111 {
+            0 => Ok(Self::Device),
+            1 => Ok(Self::Interface),
+            2 => Ok(Self::Endpoint),
+            3 => Ok(Self::Other),
+            invalid => Err(ConnectionError::InvalidControlRecipient(invalid)),
+        }
+    }
+}
+
+#[cfg(any(feature = "nusb", feature = "serial-ctrl-transfers"))]
+impl From<Recipient> for nusb::transfer::Recipient {
+    fn from(value: Recipient) -> Self {
+        match value {
+            Recipient::Device => Self::Device,
+            Recipient::Interface => Self::Interface,
+            Recipient::Endpoint => Self::Endpoint,
+            Recipient::Other => Self::Other,
+        }
+    }
 }

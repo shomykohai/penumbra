@@ -15,6 +15,7 @@ use nusb::{Device, DeviceInfo, Interface, MaybeFuture};
 
 use crate::error::{ConnectionError, Error, Result};
 use crate::port::{
+    self,
     ConnectionType,
     KNOWN_PORTS,
     MAX_TIMEOUT,
@@ -376,19 +377,8 @@ impl MtkPort for UsbMTKPort {
         index: u16,
         data: &[u8],
     ) -> Result<()> {
-        let control_type = match (request_type >> 5) & 0b11 {
-            0 => ControlType::Standard,
-            1 => ControlType::Class,
-            2 => ControlType::Vendor,
-            _ => ControlType::Standard,
-        };
-
-        let recipient = match request_type & 0b11111 {
-            0 => Recipient::Device,
-            1 => Recipient::Interface,
-            2 => Recipient::Endpoint,
-            _ => Recipient::Other,
-        };
+        let control_type = port::ControlType::try_from(request_type)?.into();
+        let recipient = port::Recipient::try_from(request_type)?.into();
 
         self.control_out(
             ControlOut { control_type, recipient, request, value, index, data },
@@ -407,19 +397,8 @@ impl MtkPort for UsbMTKPort {
         index: u16,
         len: usize,
     ) -> Result<Vec<u8>> {
-        let control_type = match (request_type >> 5) & 0b11 {
-            0 => ControlType::Standard,
-            1 => ControlType::Class,
-            2 => ControlType::Vendor,
-            _ => ControlType::Standard,
-        };
-
-        let recipient = match request_type & 0b11111 {
-            0 => Recipient::Device,
-            1 => Recipient::Interface,
-            2 => Recipient::Endpoint,
-            _ => Recipient::Other,
-        };
+        let control_type = port::ControlType::try_from(request_type)?.into();
+        let recipient = port::Recipient::try_from(request_type)?.into();
 
         let buf = self
             .control_in(
