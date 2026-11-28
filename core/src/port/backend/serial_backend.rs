@@ -79,26 +79,6 @@ impl SerialMTKPort {
         self.ctrl_device.as_ref()
     }
 
-    #[cfg(feature = "libusb")]
-    fn libusb_ctrl_handle(&self) -> Option<rusb::DeviceHandle<rusb::Context>> {
-        use rusb::UsbContext;
-
-        let SerialPortType::UsbPort(usb_info) = &self.port_info.port_type else {
-            return None;
-        };
-        let context = rusb::Context::new().ok()?;
-        let devices = context.devices().ok()?;
-        for device in devices.iter() {
-            if let Ok(desc) = device.device_descriptor()
-                && desc.vendor_id() == usb_info.vid
-                && desc.product_id() == usb_info.pid
-            {
-                return device.open().ok();
-            }
-        }
-        None
-    }
-
     pub fn from_port_info(port_info: &SerialPortInfo) -> Option<Self> {
         let SerialPortType::UsbPort(usb_info) = &port_info.port_type else {
             error!("Not a USB serial port");
@@ -330,15 +310,6 @@ impl MtkPort for SerialMTKPort {
             }
         }
 
-        #[cfg(feature = "libusb")]
-        if let Some(handle) = self.libusb_ctrl_handle()
-            && handle
-                .write_control(request_type, request, value, index, data, Duration::from_secs(1))
-                .is_ok()
-        {
-            return Ok(());
-        }
-
         Err(Error::Connection(ConnectionError::CtrlTransferOutFailed))
     }
 
@@ -370,22 +341,6 @@ impl MtkPort for SerialMTKPort {
                 )
                 .wait()
             {
-                return Ok(buf);
-            }
-        }
-
-        #[cfg(feature = "libusb")]
-        if let Some(handle) = self.libusb_ctrl_handle() {
-            let mut buf = vec![0u8; len];
-            if let Ok(n) = handle.read_control(
-                request_type,
-                request,
-                value,
-                index,
-                &mut buf,
-                Duration::from_secs(1),
-            ) {
-                buf.truncate(n);
                 return Ok(buf);
             }
         }
