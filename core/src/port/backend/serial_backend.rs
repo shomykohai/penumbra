@@ -8,9 +8,9 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use log::error;
-#[cfg(all(feature = "nusb", not(windows)))]
+#[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
 use nusb::MaybeFuture;
-#[cfg(all(feature = "nusb", not(windows)))]
+#[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
 use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient};
 use serialport::{ClearBuffer, SerialPort, SerialPortInfo, SerialPortType};
 
@@ -32,7 +32,7 @@ pub type NativeSerial = serialport::COMPort;
 pub struct SerialMTKPort {
     port_info: SerialPortInfo,
     port: Option<NativeSerial>,
-    #[cfg(all(feature = "nusb", not(windows)))]
+    #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
     ctrl_device: Option<nusb::Device>,
     baudrate: u32,
     conn_type: ConnectionType,
@@ -54,7 +54,7 @@ impl SerialMTKPort {
         Self {
             port_info,
             port: None,
-            #[cfg(all(feature = "nusb", not(windows)))]
+            #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
             ctrl_device: None,
             baudrate,
             conn_type,
@@ -62,7 +62,7 @@ impl SerialMTKPort {
         }
     }
 
-    #[cfg(all(feature = "nusb", not(windows)))]
+    #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
     const fn parse_ctrl_type(request_type: u8) -> (ControlType, Recipient) {
         let control_type = match (request_type >> 5) & 0b11 {
             0 => ControlType::Standard,
@@ -81,7 +81,7 @@ impl SerialMTKPort {
         (control_type, recipient)
     }
 
-    #[cfg(all(feature = "nusb", not(windows)))]
+    #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
     fn ensure_ctrl_device(&mut self) -> Option<&nusb::Device> {
         if self.ctrl_device.is_none() {
             let SerialPortType::UsbPort(usb_info) = &self.port_info.port_type else {
@@ -223,7 +223,7 @@ impl MtkPort for SerialMTKPort {
             drop(port);
         }
 
-        #[cfg(all(feature = "nusb", not(windows)))]
+        #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
         {
             self.ctrl_device = None;
         }
@@ -330,7 +330,7 @@ impl MtkPort for SerialMTKPort {
         index: u16,
         data: &[u8],
     ) -> Result<()> {
-        #[cfg(all(feature = "nusb", not(windows)))]
+        #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
         if let Some(dev) = self.ensure_ctrl_device() {
             let (control_type, recipient) = Self::parse_ctrl_type(request_type);
             if dev
@@ -366,7 +366,7 @@ impl MtkPort for SerialMTKPort {
         index: u16,
         len: usize,
     ) -> Result<Vec<u8>> {
-        #[cfg(all(feature = "nusb", not(windows)))]
+        #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
         if let Some(dev) = self.ensure_ctrl_device() {
             let (control_type, recipient) = Self::parse_ctrl_type(request_type);
             if let Ok(buf) = dev
