@@ -132,13 +132,9 @@ pub struct UfsStorage {
 }
 
 impl FromBytes for UfsStorage {
-    const SIZE: usize = 0xC8;
+    const SIZE: usize = UfsInfoV1::SIZE;
 
     fn from_bytes(raw: &[u8]) -> Option<Self> {
-        if raw.len() < Self::SIZE {
-            return None;
-        }
-
         let info = UfsInfo::from_bytes(raw)?;
         Some(Self { info, lu3_size: 0 })
     }
