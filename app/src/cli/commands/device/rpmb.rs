@@ -98,6 +98,33 @@ impl CommandMetadata for RpmbArgs {
     }
 }
 
+fn rpmb_max_sectors<P: MtkPort>(dev: &mut Device<P>, region: RpmbRegion) -> Result<u32> {
+    let info_err = match dev.rpmb_info() {
+        Ok(info) => {
+            let max_sectors = info.get_region(region).max_sectors();
+            if max_sectors == 0 {
+                return Err(anyhow!("DA extensions report 0 sectors for RPMB region {region:?}"));
+            }
+            return Ok(max_sectors);
+        }
+        Err(e) => e,
+    };
+
+    /* This will NEVER happen, but just in case... Also bye UFS */
+
+    let storage =
+        dev.get_storage().ok_or_else(|| anyhow!("Failed to retrieve storage information"))?;
+    let max_sectors = (storage.get_rpmb_size() / 256) as u32;
+
+    if max_sectors == 0 {
+        return Err(anyhow!(
+            "Device reports 0 RPMB size or RPMB is not supported (RPMB info: {info_err})"
+        ));
+    }
+
+    Ok(max_sectors)
+}
+
 fn perform_rpmb_io<P: MtkPort>(
     dev: &mut Device<P>,
     region: RpmbRegion,
@@ -106,14 +133,7 @@ fn perform_rpmb_io<P: MtkPort>(
     file_path: &PathBuf,
     is_read: bool,
 ) -> Result<()> {
-    let storage =
-        dev.get_storage().ok_or_else(|| anyhow!("Failed to retrieve storage information"))?;
-
-    let rpmb_size = storage.get_rpmb_size();
-    if rpmb_size == 0 {
-        return Err(anyhow!("Device reports 0 RPMB size or RPMB is not supported"));
-    }
-    let max_sectors = (rpmb_size / 256) as u32;
+    let max_sectors = rpmb_max_sectors(dev, region)?;
 
     let num_sectors = num_sectors.unwrap_or_else(|| max_sectors.saturating_sub(start_sector));
     if start_sector.saturating_add(num_sectors) > max_sectors {
@@ -167,17 +187,6 @@ impl DeviceCommand for RpmbArgs {
             RpmbCommand::Auth(args) => RpmbRegion::try_from(args.region).unwrap_or(RpmbRegion::R0),
         };
 
-        let rpmb_size = match dev.get_storage() {
-            Some(storage) => storage.get_rpmb_size(),
-            None => return Err(anyhow!("Failed to retrieve storage information")),
-        };
-
-        if rpmb_size == 0 {
-            return Err(anyhow!("Device reports 0 RPMB size or RPMB is not supported"));
-        }
-
-        let max_sectors = (rpmb_size / 256) as u32;
-
         match &self.command {
             RpmbCommand::Read(args) => {
                 perform_rpmb_io(
@@ -200,6 +209,7 @@ impl DeviceCommand for RpmbArgs {
                 )?;
             }
             RpmbCommand::Erase(args) => {
+                let max_sectors = rpmb_max_sectors(dev, region)?;
                 let num_sectors = args
                     .num_sectors
                     .unwrap_or_else(|| max_sectors.saturating_sub(args.start_sector));
