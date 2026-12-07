@@ -67,7 +67,10 @@ macro_rules! cli_commands {
                                 auth_buf.as_deref()
                             )?;
 
-                            $crate::cli::DeviceCommand::run(inner, &mut dev, state)?;
+                            let result = $crate::cli::DeviceCommand::run(inner, &mut dev, state);
+                            state.location = dev.port().location().map(|loc| loc.to_string());
+                            result?;
+
                             state.target_config = dev.devinfo().target_config();
                             state.usb_log = args.usb_log;
                             if let Some(da_path) = &args.da_file {

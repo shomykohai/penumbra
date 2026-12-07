@@ -31,21 +31,27 @@ pub fn setup_device<'a>(
     let timeout = Duration::from_millis(500);
 
     info!("Waiting for MTK device...");
-    let mtk_port = loop {
-        if let Ok(Some(mut port)) = PortType::find_and_open(args.vid, args.pid, args.backend) {
-            if state.flash_mode != 0 {
-                port.set_connection_type(ConnectionType::Da)?;
-            }
-
+    let mut mtk_port = loop {
+        if let Ok(Some(port)) = PortType::find_and_open(args.vid, args.pid, args.backend) {
             info!("Found MTK port: {}", port.get_port_name());
             break port;
         } else if last_seen.elapsed() > timeout {
-            state.reset()?;
+            state.reset();
             last_seen = Instant::now();
         }
 
         thread::sleep(Duration::from_millis(100));
     };
+
+    let location = mtk_port.location().map(|loc| loc.to_string());
+    let is_da = state.flash_mode != 0 && location.is_some() && location == state.location;
+
+    if is_da {
+        mtk_port.set_connection_type(ConnectionType::Da)?;
+    } else {
+        state.reset();
+    }
+    state.location = location;
 
     let mut builder = DeviceBuilder::new(mtk_port)
         .with_log_level(args.da_log_level)
@@ -61,7 +67,7 @@ pub fn setup_device<'a>(
 
     let mut dev = builder.build()?;
 
-    if state.hw_code != 0 {
+    if is_da {
         let chip = SoC::try_from_hwcode(state.hw_code);
         let dev_info = DevInfoData {
             soc_id: state.soc_id,
@@ -85,6 +91,8 @@ pub fn setup_device<'a>(
         state.meid = dev.devinfo().meid();
         state.hw_code = dev.devinfo().hw_code();
         state.hw_subcode = dev.devinfo().hw_subcode();
+        state.hw_ver = dev.devinfo().hw_ver();
+        state.sw_ver = dev.devinfo().sw_ver();
         state.target_config = dev.devinfo().target_config();
     }
 
