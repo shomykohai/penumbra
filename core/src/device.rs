@@ -1470,9 +1470,9 @@ impl<'a, P: MtkPort> Device<'a, P> {
 
     /// Authenticates the RPMB region with the provided key.
     /// The device must be in DA mode and exploitable for this operation to succeed.
-    /// If the key is incorrect, subsequent RPMB operations will fail.
+    /// If the key is incorrect, subsequent RPMB writes will fail.
     /// If the key has already been set, this will suceed regardless of the input.
-    /// If `read_rpmb` or `write_rpmb` already authenticated the derived key from the crypto engine,
+    /// If `write_rpmb` already authenticated the derived key from the crypto engine,
     /// this will also succeed regardless of the input.
     ///
     /// Each RPMB region has its own key, so you must authenticate each region separately.
@@ -1496,6 +1496,16 @@ impl<'a, P: MtkPort> Device<'a, P> {
 
         let protocol = self.protocol.as_mut().unwrap();
         protocol.auth_rpmb(&mut self.port, region, key)
+    }
+
+    /// Returns the RPMB info reported by the DA extensions: total size, frames per
+    /// request, and the size, write counter and key status of each region.
+    /// The device must be in DA mode and exploitable for this operation to succeed.
+    pub fn rpmb_info(&mut self) -> Result<extensions::RpmbInfo> {
+        self.ensure_da_mode()?;
+
+        let protocol = self.protocol.as_mut().unwrap();
+        protocol.rpmb_info(&mut self.port)
     }
 
     /// Performs AES crypto operations with the device's crypto engine "SEJ"

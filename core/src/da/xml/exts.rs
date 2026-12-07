@@ -12,7 +12,7 @@ use log::{debug, info, warn};
 use penumbra_macros::XmlCommand;
 use wincode::SchemaWrite;
 
-use crate::da::extensions::{KeyDeriveId, KeyDeriveParams, KeySize, SejParams};
+use crate::da::extensions::{KeyDeriveId, KeyDeriveParams, KeySize, RpmbInfo, SejParams};
 use crate::da::xml::Xml;
 use crate::da::xml::cmd::{XmlCmdLifetime, XmlCommand};
 use crate::da::xml::patch::{find_cmd_list, find_err_msg, find_free, find_malloc};
@@ -126,6 +126,9 @@ pub struct ExtRpmbInit {
     #[xml(tag = "key")]
     key: String,
 }
+
+#[derive(XmlCommand)]
+pub struct ExtRpmbInfo;
 
 #[derive(XmlCommand)]
 pub struct ExtRpmbRead {
@@ -394,6 +397,16 @@ fn init_rpmb<P: MtkPort>(xml: &mut Xml, port: &mut P, region: RpmbRegion) -> Res
     xmlcmd_e!(xml, port, ExtRpmbInit, region as u32, hex::encode(&key))
 }
 
+pub(super) fn rpmb_info<P: MtkPort>(xml: &mut Xml, port: &mut P) -> Result<RpmbInfo> {
+    let mut rpmb_info = Vec::with_capacity(RpmbInfo::SIZE);
+
+    xmlcmd!(xml, port, ExtRpmbInfo)?;
+    xml.upload_data(port, RpmbInfo::SIZE as u64, &mut rpmb_info, NOOP_PROGRESS)?;
+    xml.lifetime_ack(port, XmlCmdLifetime::CmdEnd)?;
+
+    RpmbInfo::from_bytes(&rpmb_info).ok_or_else(|| ProtocolError::InvalidResponseFormat.into())
+}
+
 pub(super) fn read_rpmb<W: Writer, F: ProgressCallback, P: MtkPort>(
     xml: &mut Xml,
     port: &mut P,
@@ -403,14 +416,7 @@ pub(super) fn read_rpmb<W: Writer, F: ProgressCallback, P: MtkPort>(
     writer: W,
     progress: F,
 ) -> Result<()> {
-    init_rpmb(xml, port, region)?;
-
-    let Some(storage) = xml.get_storage(port) else {
-        return Err(ProtocolError::CannotGetStorageInfo.into());
-    };
-
-    let rpmb_size = storage.get_rpmb_size();
-    let max_sectors = (rpmb_size / RPMB_FRAME_DATA_SZ as u64) as u32;
+    let max_sectors = rpmb_info(xml, port)?.get_region(region).max_sectors();
     if start_sector.checked_add(num_sectors).is_none_or(|end| end > max_sectors) {
         return Err(PenumbraError::RpmbSectorOutOfBounds.into());
     };
@@ -431,12 +437,7 @@ pub(super) fn write_rpmb<R: Reader, F: ProgressCallback, P: MtkPort>(
 ) -> Result<()> {
     init_rpmb(xml, port, region)?;
 
-    let Some(storage) = xml.get_storage(port) else {
-        return Err(ProtocolError::CannotGetStorageInfo.into());
-    };
-
-    let rpmb_size = storage.get_rpmb_size();
-    let max_sectors = (rpmb_size / RPMB_FRAME_DATA_SZ as u64) as u32;
+    let max_sectors = rpmb_info(xml, port)?.get_region(region).max_sectors();
     if start_sector.checked_add(num_sectors).is_none_or(|end| end > max_sectors) {
         return Err(PenumbraError::RpmbSectorOutOfBounds.into());
     };

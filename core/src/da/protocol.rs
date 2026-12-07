@@ -11,6 +11,8 @@ use wincode::{Deserialize, SchemaRead, SchemaWrite};
 
 use crate::activity::DeviceActivity;
 use crate::da::{DaLogLevel, XFlash, Xml};
+#[cfg(feature = "exploits")]
+use crate::da::extensions::RpmbInfo;
 use crate::devinfo::DevInfo;
 use crate::log_buffer::DeviceLog;
 use crate::port::MtkPort;
@@ -320,6 +322,8 @@ pub trait DownloadProtocolExt {
     fn write_register<P: MtkPort>(&mut self, port: &mut P, addr: u64, value: u32) -> Result<()>;
 
     /* RPMB */
+
+    fn rpmb_info<P: MtkPort>(&mut self, port: &mut P) -> Result<RpmbInfo>;
 
     /* Read the specified RPMB region with `num_sectors` starting at `start_sector` */
     fn read_rpmb<W: Writer, F: ProgressCallback, P: MtkPort>(

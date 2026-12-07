@@ -17,7 +17,7 @@ use crate::activity::{Activity, DeviceActivity};
 #[cfg(feature = "exploits")]
 use crate::da::DownloadProtocolExt;
 #[cfg(feature = "exploits")]
-use crate::da::extensions;
+use crate::da::extensions::{self, RpmbInfo};
 use crate::da::protocol::{DataType, NOOP_PROGRESS, PacketHeader};
 use crate::da::storage::{get_aux_gpt_parts, get_gpt_parts};
 use crate::da::xml::cmd::{
@@ -1138,6 +1138,10 @@ impl DownloadProtocolExt for Xml {
 
     fn write_register<P: MtkPort>(&mut self, port: &mut P, addr: u64, value: u32) -> Result<()> {
         exts::write_register(self, port, addr, value)
+    }
+
+    fn rpmb_info<P: MtkPort>(&mut self, port: &mut P) -> Result<RpmbInfo> {
+        exts::rpmb_info(self, port)
     }
 
     fn read_rpmb<W: Writer, F: ProgressCallback, P: MtkPort>(

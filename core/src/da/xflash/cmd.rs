@@ -110,6 +110,7 @@ pub enum Cmd {
     ExtRpmbInit = 0x0F0008,
     ExtRpmbRead = 0x0F0009,
     ExtRpmbWrite = 0x0F000A,
+    ExtRpmbInfo = 0x0F000B,
 }
 
 impl ToBytes for Cmd {

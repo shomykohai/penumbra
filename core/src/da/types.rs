@@ -49,9 +49,57 @@ impl From<BootMode> for &'static str {
 #[cfg(feature = "exploits")]
 pub mod extensions {
     use std::fmt::Display;
+    use std::ops::Div;
 
-    use penumbra_macros::ToBytes;
-    use wincode::SchemaWrite;
+    use penumbra_macros::{FromBytes, ToBytes};
+    use wincode::{SchemaRead, SchemaWrite};
+
+    use crate::{RPMB_FRAME_DATA_SZ, RpmbRegion};
+
+    #[derive(Debug, SchemaRead, FromBytes)]
+    #[repr(C)]
+    pub struct RpmbRegionInfo {
+        /// Size of the region in bytes
+        pub size: u64,
+        /// The region's write counter
+        pub write_counter: u32,
+        /// The status of the RPMB key for this region
+        pub key_status: u8,
+        reserved: [u8; 3],
+    }
+
+    impl RpmbRegionInfo {
+        pub fn max_sectors(&self) -> u32 {
+            self.size.div(RPMB_FRAME_DATA_SZ as u64) as u32
+        }
+    }
+
+    #[derive(Debug, SchemaRead, FromBytes)]
+    #[repr(C)]
+    pub struct RpmbInfo {
+        /// Size of the whole RPMB area in bytes
+        pub total_size: u64,
+        /// How many frames a single RPMB request can write
+        pub rw_size_frames: u32,
+        reserved: u32,
+        /// Spec version of the storage
+        pub spec_ver: u16,
+        /// Size of a single RPMB data block
+        pub blk_sz: u16,
+        /// Result of the last RPMB operation
+        pub last_result: u16,
+        /// The number of RPMB regions
+        pub region_count: u16,
+        /// Info of each rpmb region
+        pub regions: [RpmbRegionInfo; 4],
+    }
+
+    impl RpmbInfo {
+        pub const fn get_region(&self, region: RpmbRegion) -> &RpmbRegionInfo {
+            // This will never go OOB
+            &self.regions[region as usize]
+        }
+    }
 
     #[derive(PartialEq, Eq)]
     pub enum SecCfgAlgo {

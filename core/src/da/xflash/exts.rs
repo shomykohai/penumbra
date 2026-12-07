@@ -9,7 +9,7 @@ use acon::MMIO;
 use hacc::DaEntry;
 use log::{debug, info, warn};
 
-use crate::da::extensions::{KeyDeriveId, KeyDeriveParams, KeySize, SejParams};
+use crate::da::extensions::{KeyDeriveId, KeyDeriveParams, KeySize, RpmbInfo, SejParams};
 use crate::da::protocol::NOOP_PROGRESS;
 use crate::da::xflash::Cmd;
 use crate::da::xflash::structs::AddressLengthParams;
@@ -236,6 +236,12 @@ fn init_rpmb<P: MtkPort>(xflash: &mut XFlash, port: &mut P, region: RpmbRegion) 
     Ok(())
 }
 
+pub(super) fn rpmb_info<P: MtkPort>(xflash: &mut XFlash, port: &mut P) -> Result<RpmbInfo> {
+    let rpmb_info = xflash.devctrl(port, Cmd::ExtRpmbInfo, None)?;
+
+    RpmbInfo::from_bytes(&rpmb_info).ok_or_else(|| ProtocolError::InvalidResponseFormat.into())
+}
+
 pub(super) fn read_rpmb<W: Writer, F: ProgressCallback, P: MtkPort>(
     xflash: &mut XFlash,
     port: &mut P,
@@ -245,12 +251,7 @@ pub(super) fn read_rpmb<W: Writer, F: ProgressCallback, P: MtkPort>(
     writer: W,
     progress: F,
 ) -> Result<()> {
-    init_rpmb(xflash, port, region)?;
-
-    let storage = xflash.get_storage(port).ok_or(ProtocolError::CannotGetStorageInfo)?;
-
-    let rpmb_size = storage.get_rpmb_size();
-    let max_sectors = (rpmb_size / RPMB_FRAME_DATA_SZ as u64) as u32;
+    let max_sectors = rpmb_info(xflash, port)?.get_region(region).max_sectors();
     if start_sector.checked_add(num_sectors).is_none_or(|end| end > max_sectors) {
         return Err(PenumbraError::RpmbSectorOutOfBounds.into());
     }
@@ -277,10 +278,7 @@ pub(super) fn write_rpmb<R: Reader, F: ProgressCallback, P: MtkPort>(
 ) -> Result<()> {
     init_rpmb(xflash, port, region)?;
 
-    let storage = xflash.get_storage(port).ok_or(ProtocolError::CannotGetStorageInfo)?;
-
-    let rpmb_size = storage.get_rpmb_size();
-    let max_sectors = (rpmb_size / RPMB_FRAME_DATA_SZ as u64) as u32;
+    let max_sectors = rpmb_info(xflash, port)?.get_region(region).max_sectors();
     if start_sector.checked_add(num_sectors).is_none_or(|end| end > max_sectors) {
         return Err(PenumbraError::RpmbSectorOutOfBounds.into());
     }

@@ -14,6 +14,8 @@ use crate::activity::{Activity, DeviceActivity};
 use crate::da::DownloadProtocolExt;
 #[cfg(feature = "exploits")]
 use crate::da::extensions;
+#[cfg(feature = "exploits")]
+use crate::da::extensions::RpmbInfo;
 use crate::da::protocol::{DaProtocolParams, DataType, PacketHeader};
 use crate::da::storage::{get_aux_gpt_parts, get_gpt_parts};
 use crate::da::xflash::cmd::Cmd;
@@ -1052,6 +1054,10 @@ impl DownloadProtocolExt for XFlash {
     fn write_register<P: MtkPort>(&mut self, port: &mut P, addr: u64, value: u32) -> Result<()> {
         let addr32 = u32::try_from(addr).map_err(|_| Error::ArithmeticOverflow)?;
         exts::write_register(self, port, addr32, value)
+    }
+
+    fn rpmb_info<P: MtkPort>(&mut self, port: &mut P) -> Result<RpmbInfo> {
+        exts::rpmb_info(self, port)
     }
 
     fn read_rpmb<W: Writer, F: ProgressCallback, P: MtkPort>(
