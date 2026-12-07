@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "acon"
 version = "0.1.0"
-source = "git+https://github.com/shomykohai/acon?branch=stable#62df1d4d4f21358b94e3507c879db5fea44c1d42"
+source = "git+https://github.com/shomykohai/acon?branch=stable#56bf8b5550f62e7ce9d9a1cf162b170c38e7686a"
 
 [[package]]
 name = "adler2"
