@@ -34,7 +34,7 @@ macro_rules! dump_preloader {
 }
 
 #[cfg(feature = "exploits")]
-pub(crate) fn dump_preloader<P: crate::port::MtkPort>(port: &mut P, da1_addr: u32) -> Vec<u8> {
+pub fn dump_preloader<P: crate::port::MtkPort>(port: &mut P, da1_addr: u32) -> Vec<u8> {
     use hacc::TryRead;
     use hacc::gfh::{GfhFileInfo, GfhFileType};
     use log::info;
@@ -53,7 +53,7 @@ pub(crate) fn dump_preloader<P: crate::port::MtkPort>(port: &mut P, da1_addr: u3
         port.set_timeout(MIN_TIMEOUT).ok();
 
         // BROM protocol is BE, but we need the preloader in LE for parsing it.
-        buf.chunks_exact_mut(4).for_each(<[u8]>::reverse);
+        buf.as_chunks_mut::<4>().0.iter_mut().for_each(|word| word.reverse());
 
         status.is_ok()
     };
@@ -64,7 +64,7 @@ pub(crate) fn dump_preloader<P: crate::port::MtkPort>(port: &mut P, da1_addr: u3
         return vec![];
     }
 
-    let Some((off, total)) = buf.chunks_exact(4).enumerate().find_map(|(i, word)| {
+    let Some((off, total)) = buf.as_chunks::<4>().0.iter().enumerate().find_map(|(i, word)| {
         if !word.starts_with(b"MMM") {
             return None;
         }
