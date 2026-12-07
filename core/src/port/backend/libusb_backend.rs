@@ -11,7 +11,7 @@ use log::debug;
 use rusb::{Context, Device, DeviceHandle, Direction, Recipient, RequestType, UsbContext};
 
 use crate::error::{ConnectionError, Error, Result};
-use crate::port::{ConnectionType, KNOWN_PORTS, MAX_TIMEOUT, MIN_TIMEOUT, MtkPort};
+use crate::port::{ConnectionType, KNOWN_PORTS, MAX_TIMEOUT, MIN_TIMEOUT, MtkPort, PortLocation};
 
 pub struct LibUsbMTKPort {
     handle: DeviceHandle<Context>,
@@ -312,6 +312,17 @@ impl MtkPort for LibUsbMTKPort {
 
     fn get_port_name(&self) -> String {
         self.port_name.clone()
+    }
+
+    fn location(&self) -> Option<PortLocation> {
+        let device = self.handle.device();
+        let ports = device.port_numbers().ok()?;
+
+        Some(PortLocation::new(
+            u32::from(device.bus_number()),
+            &ports,
+            Some(u64::from(device.address())),
+        ))
     }
 
     fn set_timeout(&mut self, timeout: Duration) -> Result<()> {

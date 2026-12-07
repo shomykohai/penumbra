@@ -19,6 +19,7 @@ use crate::port::{
     MtkPort,
     PORT_OPEN_TIMEOUT,
     PORT_RETRY_INTERVAL,
+    PortLocation,
 };
 #[cfg(unix)]
 pub type NativeSerial = serialport::TTYPort;
@@ -209,6 +210,16 @@ impl MtkPort for SerialMTKPort {
 
     fn get_port_name(&self) -> String {
         self.port_info.port_name.clone()
+    }
+
+    fn location(&self) -> Option<PortLocation> {
+        let SerialPortType::UsbPort(usb) = &self.port_info.port_type else {
+            return None;
+        };
+
+        let loc = usb.location.as_ref()?;
+
+        Some(PortLocation::new(PortLocation::bus_id(loc.bus_id()), loc.port_chain(), None))
     }
 
     fn set_timeout(&mut self, timeout: Duration) -> Result<()> {

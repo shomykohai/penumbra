@@ -22,6 +22,7 @@ use crate::port::{
     MtkPort,
     PORT_OPEN_TIMEOUT,
     PORT_RETRY_INTERVAL,
+    PortLocation,
 };
 
 pub struct UsbMTKPort {
@@ -339,6 +340,26 @@ impl MtkPort for UsbMTKPort {
 
     fn get_port_name(&self) -> String {
         format!("USB {:04X}:{:04X}", self.info.vendor_id(), self.info.product_id())
+    }
+
+    fn location(&self) -> Option<PortLocation> {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            #[cfg(target_os = "macos")]
+            let session = self.info.registry_entry_id();
+            #[cfg(not(target_os = "macos"))]
+            let session = u64::from(self.info.device_address());
+
+            Some(PortLocation::new(
+                PortLocation::bus_id(self.info.bus_id()),
+                self.info.port_chain(),
+                Some(session),
+            ))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            None
+        }
     }
 
     fn set_timeout(&mut self, timeout: Duration) -> Result<()> {

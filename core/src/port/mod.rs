@@ -4,11 +4,13 @@
 */
 
 mod backend;
+mod location;
 use std::fmt::Debug;
 use std::time::Duration;
 
 pub use backend::*;
 use enum_dispatch::enum_dispatch;
+pub use location::PortLocation;
 
 use crate::error::Result;
 
@@ -246,6 +248,7 @@ pub trait MtkPort: Send {
 
     fn get_baudrate(&self) -> u32;
     fn get_port_name(&self) -> String;
+    fn location(&self) -> Option<PortLocation>;
     fn set_timeout(&mut self, timeout: Duration) -> Result<()>;
     fn get_timeout(&self) -> Duration;
     fn connection_type(&self) -> ConnectionType;
