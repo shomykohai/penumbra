@@ -461,7 +461,6 @@ impl Xml {
             }
         }
 
-        let packet_length = get_tag_usize(resp, "arg/packet_length")?;
         let info: String = get_tag(resp, "arg/info").unwrap_or_default();
         debug!("Received CMD:UPLOAD-FILE command.");
         debug!("  Info: {info}");
@@ -486,7 +485,6 @@ impl Xml {
 
         let result = 'upload: {
             while bytes_received < size {
-                let to_read = (size - bytes_received).min(packet_length as u64) as usize;
                 if let Err(e) = self.read_ack(port) {
                     break 'upload Err(e);
                 }
@@ -506,7 +504,7 @@ impl Xml {
                     break 'upload Err(e);
                 }
 
-                bytes_received += to_read as u64;
+                bytes_received += data.len() as u64;
                 progress(bytes_received, size);
             }
 
