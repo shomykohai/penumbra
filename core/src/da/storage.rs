@@ -3,7 +3,7 @@
     SPDX-FileCopyrightText: 2026 Shomy
 */
 use crate::da::NOOP_PROGRESS;
-use crate::storage::gpt::{GPT_SIZE, MAX_GPT_PARTS};
+use crate::storage::gpt::GPT_SIZE;
 use crate::{DownloadProtocol, Gpt, MtkPort, Partition, Storage, StorageKind};
 
 pub(super) fn get_aux_gpt_parts(storage: &StorageKind) -> [Partition; 2] {
@@ -18,28 +18,28 @@ pub(super) fn get_aux_gpt_parts(storage: &StorageKind) -> [Partition; 2] {
     ]
 }
 
+pub(super) fn add_gpt_parts(storage: &StorageKind, parts: Vec<Partition>) -> Vec<Partition> {
+    let user_section = storage.get_user_part();
+    let gpt_size = GPT_SIZE as u64;
+
+    let mut wrapped = Vec::with_capacity(parts.len() + 2);
+
+    wrapped.push(Partition::new("PGPT", gpt_size, 0, user_section));
+    wrapped.extend(parts);
+
+    if let Some(offset) = storage.get_user_size().checked_sub(gpt_size) {
+        wrapped.push(Partition::new("SGPT", gpt_size, offset, user_section));
+    }
+
+    wrapped
+}
+
 pub(super) fn get_gpt_parts<P: MtkPort, D: DownloadProtocol>(
     proto: &mut D,
     port: &mut P,
     storage: &StorageKind,
 ) -> Vec<Partition> {
-    let user_section = storage.get_user_part();
-    let user_size = storage.get_user_size();
-
-    let gpt_size = GPT_SIZE;
-
-    let mut gpt_parts = Vec::with_capacity(MAX_GPT_PARTS + 2);
-
-    let pgpt = Partition::new("PGPT", gpt_size as u64, 0, user_section);
-
-    let sgpt = Partition::new(
-        "SGPT",
-        gpt_size as u64,
-        user_size.checked_sub(gpt_size as u64).unwrap_or(user_size),
-        user_section,
-    );
-
-    gpt_parts.push(pgpt);
+    let mut parts = Vec::new();
 
     for gpt_name in ["PGPT", "SGPT"] {
         let mut data = Vec::new();
@@ -47,17 +47,13 @@ pub(super) fn get_gpt_parts<P: MtkPort, D: DownloadProtocol>(
         if proto.read_partition(port, gpt_name, &mut data, NOOP_PROGRESS).is_ok()
             && let Ok(gpt) = Gpt::from_bytes(&data)
         {
-            let mut parsed = gpt.to_partitions(storage);
-            if !parsed.is_empty() {
-                gpt_parts.append(&mut parsed);
+            parts = gpt.to_partitions(storage);
+
+            if !parts.is_empty() {
                 break;
             }
         }
     }
 
-    if user_size >= gpt_size as u64 {
-        gpt_parts.push(sgpt);
-    }
-
-    gpt_parts
+    add_gpt_parts(storage, parts)
 }
