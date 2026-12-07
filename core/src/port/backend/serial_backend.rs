@@ -8,6 +8,10 @@ use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use log::error;
+#[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+use nusb::MaybeFuture;
+#[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+use nusb::transfer::{ControlIn, ControlOut};
 use serialport::{ClearBuffer, SerialPort, SerialPortInfo, SerialPortType};
 
 use crate::error::{ConnectionError, Error, Result};
@@ -21,6 +25,8 @@ use crate::port::{
     PORT_RETRY_INTERVAL,
     PortLocation,
 };
+#[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+use crate::port::{ControlType, Recipient};
 #[cfg(unix)]
 pub type NativeSerial = serialport::TTYPort;
 #[cfg(windows)]
@@ -29,6 +35,8 @@ pub type NativeSerial = serialport::COMPort;
 pub struct SerialMTKPort {
     port_info: SerialPortInfo,
     port: Option<NativeSerial>,
+    #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+    ctrl_device: Option<nusb::Device>,
     baudrate: u32,
     conn_type: ConnectionType,
     is_open: bool,
@@ -46,7 +54,30 @@ impl fmt::Debug for SerialMTKPort {
 
 impl SerialMTKPort {
     pub const fn new(port_info: SerialPortInfo, baudrate: u32, conn_type: ConnectionType) -> Self {
-        Self { port_info, port: None, baudrate, conn_type, is_open: false }
+        Self {
+            port_info,
+            port: None,
+            #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+            ctrl_device: None,
+            baudrate,
+            conn_type,
+            is_open: false,
+        }
+    }
+
+    #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+    fn ensure_ctrl_device(&mut self) -> Option<&nusb::Device> {
+        if self.ctrl_device.is_none() {
+            let SerialPortType::UsbPort(usb_info) = &self.port_info.port_type else {
+                return None;
+            };
+            let devices = nusb::list_devices().wait().ok()?;
+            let info = devices
+                .into_iter()
+                .find(|d| d.vendor_id() == usb_info.vid && d.product_id() == usb_info.pid)?;
+            self.ctrl_device = info.open().wait().ok();
+        }
+        self.ctrl_device.as_ref()
     }
 
     pub fn from_port_info(port_info: &SerialPortInfo) -> Option<Self> {
@@ -73,6 +104,11 @@ impl SerialMTKPort {
         let serial_ports = serialport::available_ports().unwrap_or_default();
 
         for port_info in serial_ports.iter().rev() {
+            #[cfg(target_os = "macos")]
+            if port_info.port_name.starts_with("/dev/tty.") {
+                continue;
+            }
+
             let SerialPortType::UsbPort(usb_info) = &port_info.port_type else {
                 continue;
             };
@@ -105,7 +141,7 @@ impl MtkPort for SerialMTKPort {
             return Ok(());
         }
 
-        let port = {
+        let mut port = {
             let start = Instant::now();
 
             loop {
@@ -130,6 +166,11 @@ impl MtkPort for SerialMTKPort {
             }
         };
 
+        if self.conn_type != ConnectionType::Brom {
+            let _ = port.write_data_terminal_ready(true);
+            let _ = port.write_request_to_send(true);
+        }
+
         self.port = Some(port);
         self.is_open = true;
 
@@ -146,6 +187,11 @@ impl MtkPort for SerialMTKPort {
             drop(port);
         }
 
+        #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+        {
+            self.ctrl_device = None;
+        }
+
         self.is_open = false;
 
         Ok(())
@@ -160,14 +206,19 @@ impl MtkPort for SerialMTKPort {
         while start.elapsed() < MAX_TIMEOUT {
             if let Ok(ports) = serialport::available_ports()
                 && let Some(found_port) = ports.into_iter().find(|p| {
+                    #[cfg(target_os = "macos")]
+                    if p.port_name.starts_with("/dev/tty.") {
+                        return false;
+                    }
                     if let SerialPortType::UsbPort(usb_info) = &p.port_type {
                         usb_info.vid == vid && usb_info.pid == pid
                     } else {
                         false
                     }
                 })
+                && let Some(port) = Self::from_port_info(&found_port)
             {
-                self.port_info = found_port;
+                *self = port;
                 return self.open();
             }
             std::thread::sleep(poll_interval);
@@ -244,25 +295,67 @@ impl MtkPort for SerialMTKPort {
         Ok(())
     }
 
+    #[allow(unused_variables)]
     fn ctrl_out(
         &mut self,
-        _request_type: u8,
-        _request: u8,
-        _value: u16,
-        _index: u16,
-        _data: &[u8],
+        request_type: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
     ) -> Result<()> {
+        #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+        if let Some(dev) = self.ensure_ctrl_device() {
+            let control_type = ControlType::try_from(request_type)?.into();
+            let recipient = Recipient::try_from(request_type)?.into();
+
+            if dev
+                .control_out(
+                    ControlOut { control_type, recipient, request, value, index, data },
+                    Duration::from_secs(1),
+                )
+                .wait()
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+
         Err(Error::Connection(ConnectionError::CtrlTransferOutFailed))
     }
 
+    #[allow(unused_variables)]
     fn ctrl_in(
         &mut self,
-        _request_type: u8,
-        _request: u8,
-        _value: u16,
-        _index: u16,
-        _len: usize,
+        request_type: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+        len: usize,
     ) -> Result<Vec<u8>> {
+        #[cfg(all(feature = "serial-ctrl-transfers", not(windows)))]
+        if let Some(dev) = self.ensure_ctrl_device() {
+            let control_type = ControlType::try_from(request_type)?.into();
+            let recipient = Recipient::try_from(request_type)?.into();
+
+            if let Ok(buf) = dev
+                .control_in(
+                    ControlIn {
+                        control_type,
+                        recipient,
+                        request,
+                        value,
+                        index,
+                        length: len as u16,
+                    },
+                    Duration::from_secs(1),
+                )
+                .wait()
+            {
+                return Ok(buf);
+            }
+        }
+
         Err(Error::Connection(ConnectionError::CtrlTransferInFailed))
     }
 }

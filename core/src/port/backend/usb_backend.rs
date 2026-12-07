@@ -15,6 +15,7 @@ use nusb::{Device, DeviceInfo, Interface, MaybeFuture};
 
 use crate::error::{ConnectionError, Error, Result};
 use crate::port::{
+    self,
     ConnectionType,
     KNOWN_PORTS,
     MAX_TIMEOUT,
@@ -277,26 +278,28 @@ impl MtkPort for UsbMTKPort {
         let start = std::time::Instant::now();
         let poll_interval = Duration::from_millis(200);
 
-        let mut new_device_info = None;
+        let conn_type = KNOWN_PORTS
+            .iter()
+            .find(|&&(k_vid, k_pid, _)| k_vid == vid && k_pid == pid)
+            .map(|&(_, _, ct)| ct)
+            .unwrap_or(self.conn_type);
 
         while start.elapsed() < MAX_TIMEOUT {
             if let Ok(devices) = nusb::list_devices().wait()
                 && let Some(dev) =
                     devices.into_iter().find(|d| d.vendor_id() == vid && d.product_id() == pid)
             {
-                new_device_info = Some(dev);
-                break;
+                self.info = dev;
+                self.conn_type = conn_type;
+                if self.open().is_ok() {
+                    return Ok(());
+                }
             }
 
             std::thread::sleep(poll_interval);
         }
 
-        let info = new_device_info.ok_or(ConnectionError::Timeout)?;
-
-        self.info = info;
-        self.open()?;
-
-        Ok(())
+        Err(Error::Connection(ConnectionError::Timeout))
     }
 
     fn read_exact(&mut self, buf: &mut [u8]) -> Result<usize> {
@@ -395,19 +398,8 @@ impl MtkPort for UsbMTKPort {
         index: u16,
         data: &[u8],
     ) -> Result<()> {
-        let control_type = match (request_type >> 5) & 0b11 {
-            0 => ControlType::Standard,
-            1 => ControlType::Class,
-            2 => ControlType::Vendor,
-            _ => ControlType::Standard,
-        };
-
-        let recipient = match request_type & 0b11111 {
-            0 => Recipient::Device,
-            1 => Recipient::Interface,
-            2 => Recipient::Endpoint,
-            _ => Recipient::Other,
-        };
+        let control_type = port::ControlType::try_from(request_type)?.into();
+        let recipient = port::Recipient::try_from(request_type)?.into();
 
         self.control_out(
             ControlOut { control_type, recipient, request, value, index, data },
@@ -426,19 +418,8 @@ impl MtkPort for UsbMTKPort {
         index: u16,
         len: usize,
     ) -> Result<Vec<u8>> {
-        let control_type = match (request_type >> 5) & 0b11 {
-            0 => ControlType::Standard,
-            1 => ControlType::Class,
-            2 => ControlType::Vendor,
-            _ => ControlType::Standard,
-        };
-
-        let recipient = match request_type & 0b11111 {
-            0 => Recipient::Device,
-            1 => Recipient::Interface,
-            2 => Recipient::Endpoint,
-            _ => Recipient::Other,
-        };
+        let control_type = port::ControlType::try_from(request_type)?.into();
+        let recipient = port::Recipient::try_from(request_type)?.into();
 
         let buf = self
             .control_in(

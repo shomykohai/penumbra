@@ -84,6 +84,10 @@ pub enum ConnectionError {
     CtrlTransferOutFailed,
     #[error("Device control transfer IN failed")]
     CtrlTransferInFailed,
+    #[error("Invalid USB control type: {0:#04x}")]
+    InvalidControlType(u8),
+    #[error("Invalid USB control recipient: {0:#04x}")]
+    InvalidControlRecipient(u8),
 }
 
 #[derive(Debug, Error)]
