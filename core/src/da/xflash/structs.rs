@@ -90,16 +90,17 @@ pub mod extensions {
     pub struct ExtPointerTable {
         pub magic: u32,
         pub uart_base: u32,
+        pub sej_base: u32,
         pub reg_devc: u32,
         pub malloc: u32,
         pub free: u32,
-        pub mmc_get_card: u32,
+        pub msdc_base: u32,
+        pub ufshci_base: u32,
     }
 
     #[repr(C)]
     #[derive(SchemaWrite, ToBytes)]
     pub struct DaCtx {
-        pub sej_base: u32,
         pub tzcc_base: u32,
         pub da2_base: u32,
         pub da2_size: u32,

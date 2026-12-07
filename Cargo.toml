@@ -20,6 +20,12 @@ debug = true
 lto = false
 codegen-units = 16
 
+[profile.dev.package.penumbra-mtk]
+opt-level = 1
+
+[profile.dev.package.yaxpeax-arm]
+opt-level = 3
+
 [profile.nightly]
 inherits = "release"
 debug = "line-tables-only"

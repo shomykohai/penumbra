@@ -3,9 +3,13 @@
     SPDX-FileCopyrightText: 2025-2026 Shomy
 */
 
-use memchr::memmem;
+use std::ops::Range;
 
-use super::ArchAnalyzer;
+use memchr::memmem;
+use yaxpeax_arch::{Decoder, U8Reader};
+use yaxpeax_arm::armv8::a64::{InstDecoder, Instruction, Opcode, Operand, ShiftStyle, SizeCode};
+
+use super::{ArchAnalyzer, Insn, InsnKind, Insns};
 use crate::utils::analysis::Arch;
 
 pub struct Aarch64Analyzer {
@@ -18,84 +22,183 @@ impl Aarch64Analyzer {
         Self { data, base_addr }
     }
 
-    /// Decodes ADRP instruction.
-    ///
-    /// ADRP Encoding:
-    /// * OPCode: 0x90000000
-    /// * Rd = destination register (bits [4:0])
-    /// * immlo = bits [30:29]
-    /// * immhi = bits [23:5]
-    ///
-    /// Returns (page_address, destination_register)
-    pub const fn decode_adrp(&self, instr: u32, pc: u64) -> Option<(u64, u8)> {
-        if (instr & 0x9F000000) != 0x90000000 {
+    fn decode(instr: u32) -> Option<Instruction> {
+        InstDecoder::default().decode(&mut U8Reader::new(&instr.to_le_bytes())).ok()
+    }
+
+    const fn is_sub_sp(inst: &Instruction) -> bool {
+        matches!(
+            (inst.opcode, inst.operands),
+            (Opcode::SUB, [
+                Operand::RegisterOrSP(SizeCode::X, 31),
+                Operand::RegisterOrSP(SizeCode::X, 31),
+                Operand::Immediate(_) | Operand::ImmShift(..),
+                ..
+            ])
+        )
+    }
+
+    const fn is_stp_fp(inst: &Instruction, wback: bool) -> bool {
+        matches!(
+            (inst.opcode, inst.operands),
+            (
+                Opcode::STP,
+                [
+                    Operand::Register(SizeCode::X, 29),
+                    Operand::Register(SizeCode::X, rt2),
+                    Operand::RegPreIndex(31, _, w),
+                    ..
+                ]
+            ) if w == wback && (!wback || rt2 == 30)
+        )
+    }
+
+    fn encode_movz(rd: u8, imm: u16) -> u32 {
+        0xD2800000 | u32::from(imm) << 5 | u32::from(rd)
+    }
+
+    fn encode_branch(&self, offset: usize, target: u64, op: u32) -> Option<[u8; 4]> {
+        let delta = target.wrapping_sub(self.off_to_va(offset)?) as i64;
+
+        if delta % 4 != 0 || !(-(1 << 27)..1 << 27).contains(&delta) {
             return None;
         }
 
-        let rd = (instr & 0x1F) as u8;
-        let immlo = ((instr >> 29) & 0x3) as i64;
-        let immhi = ((instr >> 5) & 0x7FFFF) as i64;
+        Some((op | (delta >> 2) as u32 & 0x03FFFFFF).to_le_bytes())
+    }
 
-        let mut imm = (immhi << 2) | immlo;
-        if imm & 0x100000 != 0 {
-            imm -= 0x200000;
+    /// Decodes ADRP instruction.
+    ///
+    /// Returns (page_address, destination_register)
+    fn decode_adrp(&self, instr: u32, pc: u64) -> Option<(u64, u8)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (Opcode::ADRP, [Operand::Register(_, rd), Operand::PCOffset(imm), ..]) => {
+                Some(((pc & !0xFFF).wrapping_add(imm as u64), rd as u8))
+            }
+            _ => None,
         }
+    }
 
-        let page = pc & !0xFFF;
-        Some((page.wrapping_add((imm << 12) as u64), rd))
+    fn decode_adr(&self, instr: u32, pc: u64) -> Option<(u64, u8)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (Opcode::ADR, [Operand::Register(_, rd), Operand::PCOffset(imm), ..]) => {
+                Some((pc.wrapping_add(imm as u64), rd as u8))
+            }
+            _ => None,
+        }
     }
 
     /// Decodes ADD immediate instruction (64-bit).
     ///
-    /// Encoding: 0x91000000 | (shift << 22) | (imm12 << 10) | (Rn << 5) | Rd
-    ///
     /// Returns (source_register, destination_register, immediate_value)
-    pub const fn decode_add_imm(&self, instr: u32) -> Option<(u8, u8, u32)> {
-        if (instr & 0xFF000000) != 0x91000000 {
-            return None;
+    fn decode_add_imm(&self, instr: u32) -> Option<(u8, u8, u32)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (
+                Opcode::ADD,
+                [
+                    Operand::RegisterOrSP(SizeCode::X, rd),
+                    Operand::RegisterOrSP(SizeCode::X, rn),
+                    imm,
+                    ..,
+                ],
+            ) => {
+                let imm = match imm {
+                    Operand::Immediate(imm) => imm,
+                    Operand::ImmShift(imm, shift) => u32::from(imm) << shift,
+                    _ => return None,
+                };
+
+                Some((rn as u8, rd as u8, imm))
+            }
+            _ => None,
         }
-
-        let rn = ((instr >> 5) & 0x1F) as u8;
-        let rd = (instr & 0x1F) as u8;
-        let imm12 = (instr >> 10) & 0xFFF;
-        let shift = (instr >> 22) & 1;
-
-        let imm = if shift != 0 { imm12 << 12 } else { imm12 };
-
-        Some((rn, rd, imm))
     }
 
-    pub const fn is_pointer_auth(&self, instr: u32) -> bool {
-        instr == 0xD503233F || instr == 0xD503237F || instr == 0xD50303BF
-    }
-
-    /// Decodes BL instruction.
+    /// Decodes B and BL instructions.
     ///
-    /// Returns the target address.
-    const fn decode_bl(&self, instr: u32, pc: u64) -> Option<u64> {
-        let opcode = instr & 0xFC000000;
+    /// Returns the opcode and the target address.
+    fn decode_branch(&self, instr: u32, pc: u64) -> Option<(Opcode, u64)> {
+        let inst = Self::decode(instr)?;
 
-        if opcode != 0x94000000 && opcode != 0x14000000 {
-            return None;
+        match (inst.opcode, inst.operands[0]) {
+            (op @ (Opcode::B | Opcode::BL), Operand::PCOffset(imm)) => {
+                Some((op, pc.wrapping_add(imm as u64)))
+            }
+            _ => None,
         }
+    }
 
-        let mut off = (instr & 0x03FFFFFF) as i32;
-        if off & 0x02000000 != 0 {
-            off -= 0x04000000;
+    fn decode_branch_reg(&self, instr: u32) -> Option<(Opcode, u8)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands[0]) {
+            (op @ (Opcode::BR | Opcode::BLR), Operand::Register(SizeCode::X, rn)) => {
+                Some((op, rn as u8))
+            }
+            _ => None,
         }
+    }
 
-        Some(pc.wrapping_add((off * 4) as u64))
+    fn decode_ldr(&self, instr: u32, pc: u64) -> Option<InsnKind> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (Opcode::LDR, [Operand::Register(_, rt), Operand::RegPreIndex(rn, imm, false), ..]) => {
+                Some(InsnKind::Load { rt: rt as u8, rn: rn as u8, imm: i64::from(imm) })
+            }
+            (Opcode::LDR, [Operand::Register(_, rt), Operand::PCOffset(imm), ..]) => {
+                Some(InsnKind::Literal { rt: rt as u8, addr: pc.wrapping_add(imm as u64) })
+            }
+            _ => None,
+        }
+    }
+
+    fn decode_movz(&self, instr: u32) -> Option<(u8, u64)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (Opcode::MOVZ, [Operand::Register(_, rd), Operand::ImmShift(imm, shift), ..]) => {
+                Some((rd as u8, u64::from(imm) << shift))
+            }
+            _ => None,
+        }
+    }
+
+    fn decode_str_imm(&self, instr: u32) -> Option<(u8, u8, i64)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (Opcode::STR, [Operand::Register(_, rt), Operand::RegPreIndex(rn, imm, false), ..]) => {
+                Some((rt as u8, rn as u8, i64::from(imm)))
+            }
+            _ => None,
+        }
     }
 
     /// Decodes MOV register instruction (ORR with XZR).
     ///
     /// Returns (source_register, destination_register)
-    const fn decode_mov_register(&self, instr: u32) -> Option<(u8, u8)> {
-        if (instr & 0xFFE0FFE0) != 0xAA0003E0 {
-            return None;
-        }
+    fn decode_mov_register(&self, instr: u32) -> Option<(u8, u8)> {
+        let inst = Self::decode(instr)?;
 
-        Some((((instr >> 16) & 0x1F) as u8, (instr & 0x1F) as u8))
+        match (inst.opcode, inst.operands) {
+            (
+                Opcode::ORR,
+                [
+                    Operand::Register(SizeCode::X, rd),
+                    Operand::Register(SizeCode::X, 31),
+                    Operand::RegShift(ShiftStyle::LSL, 0, SizeCode::X, rm),
+                    ..,
+                ],
+            ) => Some((rm as u8, rd as u8)),
+            _ => None,
+        }
     }
 
     fn find_string(&self, s: &str) -> Option<usize> {
@@ -124,7 +227,12 @@ impl Aarch64Analyzer {
                 return Some(add_off);
             }
         }
-        None
+
+        (0..self.data.len()).step_by(4).find(|&off| {
+            self.read_u32(off)
+                .and_then(|instr| self.decode_adr(instr, self.base_addr + off as u64))
+                .is_some_and(|(addr, _)| addr == va)
+        })
     }
 
     fn find_matching_add(&self, base: usize, reg: u8, va: u64) -> Option<usize> {
@@ -143,34 +251,30 @@ impl Aarch64Analyzer {
     }
 
     fn find_function_start(&self, from: usize) -> Option<usize> {
-        const MASK: u32 = 0xFFC07FFF;
-        const PATTERN: u32 = 0xA9807BFD;
-
-        const MASK_FALLBACK: u32 = 0xFFC003FF;
-        const PATTERN_FALLBACK: u32 = 0xA9007BFD;
-
         const LIMIT: usize = 0x5000;
         let end = from.saturating_sub(LIMIT);
 
         for off in (end..=from).rev().step_by(4) {
-            let instr = self.read_u32(off)?;
-            if off >= 4 {
-                let prev = self.read_u32(off - 4)?;
+            let instr = Self::decode(self.read_u32(off)?);
 
-                // Pointer authentication
-                if prev == 0xD503233F || prev == 0xD503237F {
+            if off >= 4 {
+                let prev = Self::decode(self.read_u32(off - 4)?);
+
+                if prev.is_some_and(|prev| matches!(prev.opcode, Opcode::PACIASP | Opcode::PACIBSP))
+                {
                     return Some(off - 4);
                 }
 
                 // Sub SP before STP
-                if (prev & 0xFFC003FF) == 0xD10003FF
-                    && (instr & MASK_FALLBACK) == (PATTERN_FALLBACK & MASK_FALLBACK)
+                if let (Some(prev), Some(instr)) = (prev, instr)
+                    && Self::is_sub_sp(&prev)
+                    && Self::is_stp_fp(&instr, false)
                 {
                     return Some(off - 4);
                 }
             }
 
-            if (instr & MASK) == PATTERN {
+            if instr.is_some_and(|instr| Self::is_stp_fp(&instr, true)) {
                 return Some(off);
             }
         }
@@ -222,47 +326,26 @@ impl ArchAnalyzer for Aarch64Analyzer {
         self.find_function_start(xref)
     }
 
-    fn find_call_arg_from_string(&self, s: &str, arg: u8) -> Option<u64> {
-        let start = self.find_string_xref_inner(s)?;
-
-        for off in (start..self.data.len()).step_by(4) {
-            let instr = self.read_u32(off)?;
-            if (instr & 0xFC000000) == 0x94000000 {
-                return self.reg_value(off, arg, 50);
-            }
-        }
-
-        None
-    }
-
     fn bl_target(&self, offset: usize) -> Option<u64> {
         let instr = self.read_u32(offset)?;
         let pc = self.off_to_va(offset)?;
-        self.decode_bl(instr, pc)
+        self.decode_branch(instr, pc).map(|(_, target)| target)
     }
 
-    fn b_target(&self, offset: usize) -> Option<u64> {
-        self.bl_target(offset)
+    fn prev_bl_from_off(&self, offset: usize) -> Option<usize> {
+        (0..offset).step_by(4).rev().find(|&off| {
+            self.read_u32(off)
+                .and_then(|instr| self.decode_branch(instr, 0))
+                .is_some_and(|(op, _)| op == Opcode::BL)
+        })
     }
 
-    fn next_bl_from_off(&self, offset: usize) -> Option<usize> {
-        for off in (offset..self.data.len()).step_by(4) {
-            let instr = self.read_u32(off)?;
-            if (instr & 0xFC000000) == 0x94000000 {
-                return Some(off);
-            }
-        }
-        None
+    fn mov_imm(&self, offset: usize) -> Option<(u8, u64)> {
+        self.decode_movz(self.read_u32(offset)?)
     }
 
-    fn next_b_from_off(&self, offset: usize) -> Option<usize> {
-        for off in (offset..self.data.len()).step_by(4) {
-            let instr = self.read_u32(off)?;
-            if (instr & 0xFC000000) == 0x14000000 {
-                return Some(off);
-            }
-        }
-        None
+    fn str_imm(&self, offset: usize) -> Option<(u8, u8, i64)> {
+        self.decode_str_imm(self.read_u32(offset)?)
     }
 
     fn str_xref(&self, s: &str) -> Option<usize> {
@@ -271,6 +354,84 @@ impl ArchAnalyzer for Aarch64Analyzer {
 
     fn fn_from_off(&self, offset: usize) -> Option<usize> {
         self.find_function_start(offset)
+    }
+
+    fn insn(&self, offset: usize) -> Option<Insn> {
+        let instr = self.read_u32(offset)?;
+        let va = self.off_to_va(offset)?;
+        let kind = if let Some((op, target)) = self.decode_branch(instr, va) {
+            if op == Opcode::BL { InsnKind::Call(target) } else { InsnKind::Branch(target) }
+        } else if let Some((op, rn)) = self.decode_branch_reg(instr) {
+            if op == Opcode::BLR { InsnKind::CallReg(rn) } else { InsnKind::BranchReg(rn) }
+        } else if let Some((rd, imm)) = self.decode_movz(instr) {
+            InsnKind::MovImm { rd, imm }
+        } else if let Some(kind) = self.decode_ldr(instr, va) {
+            kind
+        } else if let Some((rt, rn, imm)) = self.decode_str_imm(instr) {
+            InsnKind::Store { rt, rn, imm }
+        } else {
+            InsnKind::Other
+        };
+        let rd = Self::decode(instr).and_then(|inst| match (inst.opcode, inst.operands[0]) {
+            (
+                Opcode::ADD
+                | Opcode::ADRP
+                | Opcode::AND
+                | Opcode::EOR
+                | Opcode::LDR
+                | Opcode::MOVK
+                | Opcode::MOVN
+                | Opcode::MOVZ
+                | Opcode::ORR
+                | Opcode::SUB,
+                Operand::Register(_, rd) | Operand::RegisterOrSP(_, rd),
+            ) => Some(rd as u8),
+            _ => None,
+        });
+
+        Some(Insn { off: offset, va, len: 4, kind, rd })
+    }
+
+    fn global(&self, offset: usize) -> Option<(u8, u64)> {
+        let instr = self.read_u32(offset)?;
+        let pc = self.off_to_va(offset)?;
+
+        if let Some((addr, rd)) = self.decode_adr(instr, pc) {
+            return Some((rd, addr));
+        }
+
+        let (page, rd) = self.decode_adrp(instr, pc)?;
+
+        for insn in self.insns(offset + 4..self.len()).take(16) {
+            let lo = match insn.kind {
+                InsnKind::Load { rn, imm, .. } | InsnKind::Store { rn, imm, .. } if rn == rd => imm,
+                _ => match self.decode_add_imm(self.read_u32(insn.off)?) {
+                    Some((rn, _, imm)) if rn == rd => i64::from(imm),
+                    _ if insn.writes(rd) => return None,
+                    _ => continue,
+                },
+            };
+
+            return Some((rd, page.wrapping_add(lo as u64)));
+        }
+
+        None
+    }
+
+    fn insns(&self, range: Range<usize>) -> Insns<'_> {
+        Insns::new(self, range)
+    }
+
+    fn encode_bl(&self, offset: usize, target: u64) -> Option<[u8; 4]> {
+        self.encode_branch(offset, target, 0x94000000)
+    }
+
+    fn encode_b(&self, offset: usize, target: u64) -> Option<[u8; 4]> {
+        self.encode_branch(offset, target, 0x14000000)
+    }
+
+    fn encode_ret(&self, value: u16) -> Vec<u8> {
+        [Self::encode_movz(0, value), 0xD65F03C0].iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 
     fn data(&self) -> &[u8] {
@@ -293,6 +454,18 @@ impl ArchAnalyzer for Aarch64Analyzer {
                 && rd == cur_reg
             {
                 return self.resolve_adrp_part(off, start, rn, imm);
+            }
+
+            if let Some((page, rd)) = self.decode_adrp(instr, self.base_addr + off as u64)
+                && rd == cur_reg
+            {
+                return Some(page);
+            }
+
+            if let Some((addr, rd)) = self.decode_adr(instr, self.base_addr + off as u64)
+                && rd == cur_reg
+            {
+                return Some(addr);
             }
 
             if let Some((rm, rd)) = self.decode_mov_register(instr)

@@ -3,23 +3,26 @@
     SPDX-FileCopyrightText: 2026 Shomy
 */
 
+use std::io::Read;
+use std::num::NonZeroU32;
+
 use acon::{MMIO, SoC};
 use hacc::DaEntry;
 use log::{debug, info, warn};
 use penumbra_macros::XmlCommand;
-use std::io::Read;
 use wincode::SchemaWrite;
 
 use crate::da::extensions::{KeyDeriveId, KeyDeriveParams, KeySize, SejParams};
 use crate::da::xml::Xml;
 use crate::da::xml::cmd::{XmlCmdLifetime, XmlCommand};
+use crate::da::xml::patch::{find_cmd_list, find_err_msg, find_free, find_malloc};
 use crate::da::{DownloadProtocol, NOOP_PROGRESS};
 use crate::error::{Error, PenumbraError, ProtocolError, Result};
 use crate::exploit::{DaEntryExt, get_v6_payload};
 use crate::port::MtkPort;
 use crate::storage::{RPMB_FRAME_DATA_SZ, RpmbRegion, Storage};
-use crate::traits::{ProgressCallback, Reader, ToBytes, Writer};
-use crate::utils::analysis::{Aarch64Analyzer, Analyzer, Arch, ArchAnalyzer, ArmAnalyzer};
+use crate::traits::{FromBytes, ProgressCallback, Reader, ToBytes, Writer};
+use crate::utils::analysis::{Aarch64Analyzer, Analyzer, Arch, ArmAnalyzer};
 use crate::utils::xml::{get_tag, get_tag_usize};
 
 const DA_EXT: &[u8] = include_bytes!("../../../payloads/da_xml.bin");
@@ -30,12 +33,13 @@ const POINTER_TABLE_MAGIC: u32 = 0x54525450;
 struct ExtPointerTable {
     magic: u32,
     uart_base: u32,
-    reg_cmd: u32,
-    clear_err_msg: u32,
-    set_err_msg: u32,
+    sej_base: u32,
+    msdc_base: u32,
+    ufshci_base: u32,
+    cmd_list: u32,
+    err_msg: u32,
     malloc: u32,
     free: u32,
-    mmc_get_card: u32,
 }
 
 #[derive(XmlCommand)]
@@ -43,8 +47,6 @@ pub struct ExtAck;
 
 #[derive(XmlCommand)]
 pub struct ExtDaCtx {
-    #[xml(tag = "sej_base", fmt = "0x{sej_base:X}")]
-    sej_base: u32,
     #[xml(tag = "tzcc_base", fmt = "0x{tzcc_base:X}")]
     tzcc_base: u32,
     #[xml(tag = "ssr_base", fmt = "0x{ssr_base:X}")]
@@ -146,6 +148,8 @@ pub struct ExtRpmbWrite {
 }
 
 pub fn boot_extensions<P: MtkPort>(xml: &mut Xml, port: &mut P, da: &DaEntry<'_>) -> Result<bool> {
+    const EXTS_OFF: u32 = 0x28000000;
+
     let Some(chip) = xml.get_devinfo().chip() else {
         warn!("Failed to get chip info, continuing without extensions");
         return Ok(false);
@@ -158,7 +162,8 @@ pub fn boot_extensions<P: MtkPort>(xml: &mut Xml, port: &mut P, da: &DaEntry<'_>
 
     debug!("Trying booting XML extensions...");
 
-    let ext_addr = 0x68000000;
+    // Newer DAs DRAM starts at 0x80000000
+    let ext_addr = da.da2().addr() + EXTS_OFF;
     let ext_size = DA_EXT.len() as u32;
 
     info!("Uploading XML DA extensions to 0x{:08X} (0x{:X} bytes)", ext_addr, ext_size);
@@ -187,7 +192,6 @@ pub fn boot_extensions<P: MtkPort>(xml: &mut Xml, port: &mut P, da: &DaEntry<'_>
         return Ok(false);
     }
 
-    let sej_base = chip.hacc();
     let tzcc_base = chip.tzcc().map(|n| n.get()).unwrap_or_default();
     let ssr_base = chip.ssr().map(|n| n.get()).unwrap_or_default();
     let da2_base = da.da2().addr();
@@ -195,9 +199,7 @@ pub fn boot_extensions<P: MtkPort>(xml: &mut Xml, port: &mut P, da: &DaEntry<'_>
     let storage = xml.get_storage(port).map_or("Unknown", |s| s.as_str());
     let usb_log = if xml.usb_log_channel { "yes" } else { "no" };
 
-    xmlcmd_e!(
-        xml, port, ExtDaCtx, sej_base, tzcc_base, ssr_base, da2_base, da2_size, storage, usb_log
-    )?;
+    xmlcmd_e!(xml, port, ExtDaCtx, tzcc_base, ssr_base, da2_base, da2_size, storage, usb_log)?;
 
     info!("Successfully booted XML extensions");
 
@@ -217,62 +219,41 @@ fn prepare_extensions(da: &DaEntry<'_>, chip: SoC) -> Option<Vec<u8>> {
     let is_arm64 = matches!(da.arch(), Arch::Aarch64);
     let mut da_ext_data = get_v6_payload(DA_EXT, is_arm64).to_vec();
 
-    let reg_cmd_addr = analyzer
-        .fn_from_str("CMD:REBOOT")
-        .and_then(|off| analyzer.next_bl_from_off(off))
-        .and_then(|off| analyzer.bl_target(off))? as u32;
+    let cmd_list = find_cmd_list(da2data, &analyzer)? as u32;
 
-    debug!("Reg CMD function at VA 0x{:X}", reg_cmd_addr);
+    debug!("Command list at VA 0x{:X}", cmd_list);
 
-    let malloc_addr = analyzer
-        .va_to_off(reg_cmd_addr as u64)
-        .and_then(|off| analyzer.next_bl_from_off(off))
-        .and_then(|off| analyzer.bl_target(off))? as u32;
+    let malloc = find_malloc(da2data, &analyzer)? as u32;
+    let free = find_free(&analyzer)? as u32;
 
-    debug!("Malloc function at VA 0x{:X}", malloc_addr);
+    debug!("malloc at VA 0x{:X}, free at VA 0x{:X}", malloc, free);
 
-    let free_addr = analyzer
-        .str_xref("Bad %s")
-        .and_then(|off| analyzer.next_bl_from_off(off))
-        .and_then(|bl_off| analyzer.next_bl_from_off(bl_off + 4))
-        .and_then(|bl_off| analyzer.bl_target(bl_off))? as u32;
-
-    debug!("Free function at VA 0x{:X}", free_addr);
-
-    // On newer devices, MMC is not compiled at all.
-    let mmc_get_card = analyzer
-        .fn_from_str("mmc_switch_part")
-        .and_then(|off| analyzer.next_bl_from_off(off))
-        .and_then(|bl_off| analyzer.bl_target(bl_off))
-        .unwrap_or(0) as u32;
-
-    debug!("mmc_get_card function at VA 0x{:X}", mmc_get_card);
-
-    let unsup_cmd = analyzer.str_xref("Unsupported command.")?;
-
-    let set_err_msg =
-        analyzer.next_bl_from_off(unsup_cmd).and_then(|off| analyzer.bl_target(off))? as u32;
-
-    debug!("set_err_msg function at VA 0x{:X}", set_err_msg);
-
-    let clear_err_msg =
-        analyzer.next_bl_from_off(unsup_cmd - 0x10).and_then(|off| analyzer.bl_target(off))? as u32;
-
-    debug!("clear_err_msg function at VA 0x{:X}", clear_err_msg);
+    let err_msg = find_err_msg(da2data, &analyzer)? as u32;
+    debug!("g_err_msg at VA 0x{:X}", err_msg);
 
     let uart_base = chip.uart0();
 
     debug!("UART base address at 0x{:X}", uart_base);
 
+    let sej_base = chip.hacc();
+
+    debug!("SEJ base address at 0x{:X}", sej_base);
+
+    let msdc_base = chip.msdc0();
+    let ufshci_base = chip.ufshci().map_or(0, NonZeroU32::get);
+
+    debug!("MSDC0 base address at 0x{:X}, UFSHCI base address at 0x{:X}", msdc_base, ufshci_base);
+
     let table = ExtPointerTable {
         magic: POINTER_TABLE_MAGIC,
         uart_base,
-        reg_cmd: reg_cmd_addr,
-        clear_err_msg,
-        set_err_msg,
-        malloc: malloc_addr,
-        free: free_addr,
-        mmc_get_card,
+        sej_base,
+        msdc_base,
+        ufshci_base,
+        cmd_list,
+        err_msg,
+        malloc,
+        free,
     };
 
     let off = da_ext_data.len() - ExtPointerTable::SIZE;

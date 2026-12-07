@@ -2,24 +2,24 @@
     SPDX-License-Identifier: AGPL-3.0-or-later
     SPDX-FileCopyrightText: 2025-2026 Shomy
 */
+use std::iter::successors;
+use std::ops::Range;
+
 use hacc::DaEntry;
 use log::{debug, info, warn};
 
 use crate::Result;
 use crate::exploit::{DaEntryExt, get_v6_payload};
-use crate::utils::analysis::{Aarch64Analyzer, Analyzer, Arch, ArchAnalyzer, ArmAnalyzer};
+use crate::utils::analysis::{Aarch64Analyzer, Analyzer, Arch, ArchAnalyzer, ArmAnalyzer, Insn};
 use crate::utils::hash::hash;
 use crate::utils::patching::*;
 
 const EXT_LOADER: &[u8] = include_bytes!("../../../payloads/extloader_v6.bin");
 const SLA_BYPASS: &[u8] = include_bytes!("../../../payloads/sla_xml.bin");
-const FORCE_RETURN_ARM64: &[u8] = &[0x00, 0x00, 0x80, 0xD2, 0xC0, 0x03, 0x5F, 0xD6]; // mov x0, #0; ret
-const FORCE_RETURN_ARM: &[u8] = &[0x00, 0x00, 0xA0, 0xE3, 0x1E, 0xFF, 0x2F, 0xE1]; // mov r0, #0; bx lr
 
 pub fn patch_da(da: &mut DaEntry) -> Result<()> {
     patch_da2(da)?;
-    patch_da1(da)?;
-    Ok(())
+    patch_da1(da)
 }
 
 pub fn patch_da1(da: &mut DaEntry) -> Result<()> {
@@ -28,165 +28,209 @@ pub fn patch_da1(da: &mut DaEntry) -> Result<()> {
         return Ok(());
     };
 
-    let hash_type = da.get_hash_type();
-    let da2_code = da.da2_code();
-    let hash_result = hash(hash_type, da2_code);
+    let hash = hash(da.get_hash_type(), da.da2_code());
 
-    debug!("New DA1 hash: {:X?}", hash_result);
+    debug!("New DA1 hash: {hash:X?}");
 
-    let da1_data = da.da1_data_mut();
-
-    patch(da1_data, hash_pos, &hash_result)?;
-
-    Ok(())
+    patch(da.da1_data_mut(), hash_pos, &hash)
 }
 
 pub fn patch_da2(da: &mut DaEntry) -> Result<()> {
-    let da2_addr = da.da2().addr() as u64;
-    let da2_data = da.da2_data();
+    let addr = da.da2().addr() as u64;
+    let data = da.da2_data();
 
-    debug!("Patching DA2 with VA: 0x{:08X}", da2_addr);
+    debug!("Patching DA2 with VA: 0x{addr:08X}");
 
     let analyzer = match da.arch() {
-        Arch::Arm => Analyzer::Arm(ArmAnalyzer::new(da2_data.into(), da2_addr)),
-        Arch::Aarch64 => Analyzer::Aarch64(Aarch64Analyzer::new(da2_data.into(), da2_addr)),
+        Arch::Arm => Analyzer::Arm(ArmAnalyzer::new(data.into(), addr)),
+        Arch::Aarch64 => Analyzer::Aarch64(Aarch64Analyzer::new(data.into(), addr)),
         Arch::Thumb2 => unreachable!(),
     };
 
-    let da2_data = da.da2_data_mut();
+    let data = da.da2_data_mut();
 
-    patch_da_sla(da2_data, &analyzer)?;
-    patch_boot_to(da2_data, &analyzer)?;
-    patch_security(da2_data, &analyzer)?;
+    patch_da_sla(data, &analyzer)?;
+    patch_boot_to(data, &analyzer)?;
+    patch_security(data, &analyzer)
+}
+
+pub fn patch_boot_to(da: &mut [u8], analyzer: &Analyzer) -> Result<()> {
+    if find_pattern(da, b"CMD:BOOT-TO", 0).is_some() {
+        return Ok(());
+    }
+
+    let Some(rsc) = analyzer.fn_from_str("RSC file") else {
+        warn!("Could not find RSC function to inject Ext-Loader!");
+        return Ok(());
+    };
+
+    debug!("Injecting Ext-Loader to DA2 at offset 0x{rsc:X}");
+
+    patch(da, rsc, get_v6_payload(EXT_LOADER, analyzer.arch().is_arm64()))?;
+    patch_pattern_bytes(da, b"CMD:SET-RSC\0", b"CMD:BOOT-TO\0")?;
+
+    info!("Injected Ext-Loader to DA2 successfully.");
 
     Ok(())
 }
 
-pub fn patch_boot_to(da: &mut [u8], analyzer: &Analyzer) -> Result<bool> {
-    if find_pattern(da, b"CMD:BOOT-TO", 0).is_some() {
-        return Ok(true);
-    }
-
-    let is_arm64 = matches!(analyzer, Analyzer::Aarch64(_));
-
-    let extloader = get_v6_payload(EXT_LOADER, is_arm64);
-
-    let Some(rsc_func_off) = analyzer.fn_from_str("RSC file") else {
-        warn!("Could not find RSC function to inject Ext-Loader!");
-        return Ok(false);
-    };
-
-    debug!("Injecting Ext-Loader to DA2 at offset 0x{:X}", rsc_func_off);
-
-    patch(da, rsc_func_off, extloader)?;
-    patch_pattern_bytes(da, b"CMD:SET-RSC\0", b"CMD:BOOT-TO\0")?;
-
-    info!("Injected Ext-Loader to DA2 successfully.");
-    Ok(true)
-}
-
-fn patch_security(da: &mut [u8], analyzer: &Analyzer) -> Result<bool> {
+fn patch_security(da: &mut [u8], analyzer: &Analyzer) -> Result<()> {
     patch_sec_policy(da, analyzer)?;
-    patch_sbc(da, analyzer)?;
-    Ok(true)
+    patch_sbc(da, analyzer)
 }
 
-fn patch_sec_policy(da: &mut [u8], analyzer: &Analyzer) -> Result<bool> {
-    const POLICY_FUNC: &str = "==========security policy==========";
-
-    let get_policy = analyzer
-        .fn_from_str(POLICY_FUNC)
-        .and_then(|off| analyzer.next_bl_from_off(off))
-        .and_then(|off| analyzer.next_bl_from_off(off + 4))
-        .and_then(|bl| analyzer.bl_target_off(bl))
-        .and_then(|off| analyzer.next_bl_from_off(off))
-        .and_then(|off| analyzer.bl_target_off(off));
-
-    if get_policy.is_none() {
+fn patch_sec_policy(da: &mut [u8], analyzer: &Analyzer) -> Result<()> {
+    let Some(get_policy) = analyzer
+        .fn_from_str("==========security policy==========")
+        .and_then(|off| analyzer.insns_from(off).calls().nth(1))
+        .and_then(|va| analyzer.va_to_off(va))
+        .and_then(|off| analyzer.insns_from(off).calls().next())
+        .and_then(|va| analyzer.va_to_off(va))
+    else {
         warn!("Could not find get_policy function to patch!");
-        return Ok(false);
-    }
-
-    let return_zero = if matches!(analyzer, Analyzer::Aarch64(_)) {
-        FORCE_RETURN_ARM64
-    } else {
-        FORCE_RETURN_ARM
+        return Ok(());
     };
 
-    debug!("Patching get_policy function at offset 0x{:X}", get_policy.unwrap());
+    debug!("Patching get_policy function at offset 0x{get_policy:X}");
 
-    patch(da, get_policy.unwrap(), return_zero)?;
+    patch(da, get_policy, &analyzer.encode_ret(0))?;
 
     info!("Patched DA2 security policy!");
 
-    Ok(true)
+    Ok(())
 }
 
-fn patch_sbc(da: &mut [u8], analyzer: &Analyzer) -> Result<bool> {
-    const SBC_FUNC: &str = "[SBC] sbc_en = %d\n";
+fn patch_sbc(da: &mut [u8], analyzer: &Analyzer) -> Result<()> {
+    const SBC_LOG: &str = "[SBC] sbc_en = %d\n";
 
-    let get_sbc = analyzer
-        .fn_from_str(SBC_FUNC)
-        .and_then(|off| analyzer.next_bl_from_off(off))
-        .and_then(|off| analyzer.next_bl_from_off(off + 4))
-        .and_then(|off| analyzer.bl_target_off(off));
-
-    if get_sbc.is_none() {
+    let Some(get_sbc) = analyzer
+        .fn_from_str(SBC_LOG)
+        .zip(analyzer.str_xref(SBC_LOG))
+        .and_then(|(start, xref)| analyzer.insns(start..xref).calls().nth(1))
+        .and_then(|va| analyzer.va_to_off(va))
+    else {
         warn!("Could not find SBC function to patch!");
-        return Ok(false);
-    }
-
-    let return_zero = if matches!(analyzer, Analyzer::Aarch64(_)) {
-        FORCE_RETURN_ARM64
-    } else {
-        FORCE_RETURN_ARM
+        return Ok(());
     };
 
-    debug!("Patching get_sbc function at offset 0x{:X}", get_sbc.unwrap());
+    debug!("Patching get_sbc function at offset 0x{get_sbc:X}");
 
-    patch(da, get_sbc.unwrap(), return_zero)?;
+    patch(da, get_sbc, &analyzer.encode_ret(0))?;
 
     info!("Patched SBC to be disabled!");
 
-    Ok(true)
+    Ok(())
 }
 
-fn patch_da_sla(da: &mut [u8], analyzer: &Analyzer) -> Result<bool> {
+fn patch_da_sla(da: &mut [u8], analyzer: &Analyzer) -> Result<()> {
     const DOWNLOAD_MAGIC: u32 = 0x53434D44;
     const CMDS_MAGIC: u32 = 0x53434D45;
 
-    if find_pattern(da, b"DA.SLA\0ENABLED", 0).is_none() {
-        return Ok(true);
+    if find_pattern(da, b"DA.SLA\0ENABLED", 0)
+        .or_else(|| find_pattern(da, b"\0ENABLED\0", 0))
+        .is_none()
+    {
+        return Ok(());
     }
 
-    let sla_func = analyzer.fn_from_str("SEC-POLICY");
-    let download_ptr =
-        analyzer.fn_from_str("Download host file:%s").and_then(|f| analyzer.off_to_va(f));
-    let reg_sec_cmds_ptr = analyzer.fn_from_str("CMD:REBOOT").and_then(|f| analyzer.off_to_va(f));
+    let fn_va = |s| analyzer.fn_from_str(s).and_then(|off| analyzer.off_to_va(off));
 
-    if sla_func.is_none() || download_ptr.is_none() || reg_sec_cmds_ptr.is_none() {
+    let (Some(sla), Some(download), Some(reg_sec_cmds)) =
+        (analyzer.fn_from_str("SEC-POLICY"), fn_va("Download host file:%s"), fn_va("CMD:REBOOT"))
+    else {
         warn!("Could not patch DA SLA!");
-        return Ok(false);
-    }
-
-    let sla_func = sla_func.unwrap();
-    let download_ptr = download_ptr.unwrap() as u32;
-    let reg_sec_cmds_ptr = reg_sec_cmds_ptr.unwrap() as u32;
+        return Ok(());
+    };
 
     debug!(
-        "Patching DA SLA at offset 0x{:X}, download_ptr: 0x{:X}, reg_sec_cmds_ptr: 0x{:X}",
-        sla_func, download_ptr, reg_sec_cmds_ptr
+        "Patching DA SLA at offset 0x{sla:X}, download_ptr: 0x{download:X}, reg_sec_cmds_ptr: \
+         0x{reg_sec_cmds:X}"
     );
 
-    let is_64bit = matches!(analyzer, Analyzer::Aarch64(_));
+    let mut payload = get_v6_payload(SLA_BYPASS, analyzer.arch().is_arm64()).to_vec();
 
-    let mut payload = get_v6_payload(SLA_BYPASS, is_64bit).to_vec();
+    patch_u32(&mut payload, DOWNLOAD_MAGIC, download as u32)?;
+    patch_u32(&mut payload, CMDS_MAGIC, reg_sec_cmds as u32)?;
+    patch(da, sla, &payload)?;
 
-    patch_u32(&mut payload, DOWNLOAD_MAGIC, download_ptr)?;
-    patch_u32(&mut payload, CMDS_MAGIC, reg_sec_cmds_ptr)?;
-    patch(da, sla_func, &payload)?;
+    info!("Patched DA SLA to accept dummy auth.");
 
-    info!("Patched DA SLA to accepy dummy auth.");
+    Ok(())
+}
 
-    Ok(true)
+pub fn find_cmd_list(da: &[u8], analyzer: &Analyzer) -> Option<u64> {
+    let width = analyzer.ptr_width();
+    let guard = analyzer.off_to_va(find_cmd_guard(da, analyzer)?)?.to_le_bytes();
+
+    /* Finally, look up for the cmd list pointer (99% of the time is right before the guard
+     * anyway) */
+    find_pattern(da, &guard[..width], 0).and_then(|off| analyzer.off_to_va(off))
+}
+
+pub fn find_malloc(da: &[u8], analyzer: &Analyzer) -> Option<u64> {
+    find_err_msg_alloc(da, analyzer)?.call_target()
+}
+
+pub fn find_err_msg(da: &[u8], analyzer: &Analyzer) -> Option<u64> {
+    let call = find_err_msg_alloc(da, analyzer)?;
+
+    analyzer.insns(call.off + 4..call.off + 16).find_map(|insn| {
+        /* After calling malloc, the DA stores in r0/x0 the addr of the err msg global */
+        let (_, rn, imm) = insn.store().filter(|&(rt, ..)| rt == 0)?;
+
+        analyzer.reg_at(&insn, rn).map(|base| base.wrapping_add_signed(imm))
+    })
+}
+
+pub fn find_free(analyzer: &Analyzer) -> Option<u64> {
+    analyzer
+        .str_xref("Unable to allocate memory for value!")
+        .or_else(|| analyzer.str_xref("Unable to allocate memory for value."))
+        .and_then(|off| analyzer.prev_bl_from_off(off))
+        .and_then(|off| analyzer.bl_target(off))
+}
+
+fn find_cmd_guard(da: &[u8], analyzer: &Analyzer) -> Option<usize> {
+    let width = analyzer.ptr_width();
+
+    let unknown_xref = find_pattern(da, b"CMD:UNKNOWN\0", 0)
+        .and_then(|off| analyzer.off_to_va(off))?
+        .to_le_bytes();
+
+    /* Find the unknown_cmd_guard struct, so then we can search for the cmd list, because of this
+     * being the first element */
+    successors(find_pattern(da, &unknown_xref[..width], 2 * width), |&off| {
+        find_pattern(da, &unknown_xref[..width], off + 1)
+    })
+    .map(|off| off - 2 * width)
+    /* The unknown cmd has the 'next' field set to NULL!! */
+    .find(|&next| da[next..next + width].iter().all(|&byte| byte == 0))
+}
+
+fn find_err_msg_alloc(da: &[u8], analyzer: &Analyzer) -> Option<Insn> {
+    const MAX_ERROR_MSG_BUF_LEN: u64 = 0x1000;
+    let width = analyzer.ptr_width();
+
+    let handle = analyzer.read_ptr(find_cmd_guard(da, analyzer)? + 4 * width)?;
+    let handle = analyzer.va_to_off(handle)?;
+    let unsup = analyzer.str_xref("Unsupported command.")?;
+
+    /* Find the malloc bl */
+    let alloc_in = |range: Range<usize>| {
+        analyzer
+            .insns(range)
+            /* The DA moves 0x1000 (the size of the msg buffer) into r0/w0 */
+            .filter(|insn| insn.mov_imm() == Some((0, MAX_ERROR_MSG_BUF_LEN)))
+            .find_map(|mov| {
+                analyzer.insns(mov.off + 4..mov.off + 16).find(|insn| insn.call_target().is_some())
+            })
+    };
+
+    // Check if it's a new DA where call got inlined.
+    alloc_in(handle..unsup).or_else(|| {
+        // If we're here, it's an old DA! It calls clear_error_msg, and thus we need to search for
+        // malloc inside there!
+        let clear = analyzer.prev_bl_from_off(unsup).and_then(|bl| analyzer.bl_target_off(bl))?;
+        alloc_in(clear..clear + 0x80)
+    })
 }

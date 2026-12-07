@@ -3,7 +3,12 @@
     SPDX-FileCopyrightText: 2025-2026 Shomy
 */
 
-use super::ArchAnalyzer;
+use std::ops::Range;
+
+use yaxpeax_arch::{Decoder, U8Reader};
+use yaxpeax_arm::armv7::{ConditionCode, InstDecoder, Instruction, Opcode, Operand};
+
+use super::{ArchAnalyzer, Insn, InsnKind, Insns};
 use crate::utils::analysis::Arch;
 
 pub struct ArmAnalyzer {
@@ -16,109 +21,175 @@ impl ArmAnalyzer {
         Self { data, base_addr }
     }
 
-    /// Decodes MOVW instruction.
-    /// Returns (register, imm16)
-    pub const fn decode_movw(&self, instr: u32) -> Option<(u8, u32)> {
-        // MOVW: cond 0011 0000 imm4 Rd imm12
-        // Encoding: 0xE30xxxxx
-        if (instr & 0x0FF00000) != 0x03000000 {
+    fn decode(instr: u32) -> Option<Instruction> {
+        // remove if https://github.com/iximeow/yaxpeax-arm/pull/36 ever gets merged
+        if instr & 0x0E0000D0 == 0xD0 && (instr >> 12) & 0xF == 0xF {
             return None;
         }
 
-        let rd = ((instr >> 12) & 0xF) as u8;
-        let imm4 = (instr >> 16) & 0xF;
-        let imm12 = instr & 0xFFF;
-        let imm16 = (imm4 << 12) | imm12;
+        InstDecoder::armv7().decode(&mut U8Reader::new(&instr.to_le_bytes())).ok()
+    }
 
-        Some((rd, imm16))
+    fn encode_branch(&self, offset: usize, target: u64, op: u32) -> Option<[u8; 4]> {
+        let delta = target.wrapping_sub(self.off_to_va(offset)? + 8) as i64;
+
+        if delta % 4 != 0 || !(-(1 << 25)..1 << 25).contains(&delta) {
+            return None;
+        }
+
+        Some((op | (delta >> 2) as u32 & 0x00FFFFFF).to_le_bytes())
+    }
+
+    /// Decodes MOVW and MOV immediate.
+    /// Returns (register, value)
+    fn decode_movw(&self, instr: u32) -> Option<(u8, u32)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (Opcode::MOV, [Operand::Reg(rd), Operand::Imm32(imm), ..]) => Some((rd.number(), imm)),
+            _ => None,
+        }
     }
 
     /// Decodes MOVT instruction.
     /// Returns (register, imm16)
-    pub const fn decode_movt(&self, instr: u32) -> Option<(u8, u32)> {
-        // MOVT: cond 0011 0100 imm4 Rd imm12
-        // Encoding: 0xE34xxxxx
-        if (instr & 0x0FF00000) != 0x03400000 {
-            return None;
+    fn decode_movt(&self, instr: u32) -> Option<(u8, u32)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (Opcode::MOVT, [Operand::Reg(rd), Operand::Imm32(imm), ..]) => Some((rd.number(), imm)),
+            _ => None,
         }
+    }
 
-        let rd = ((instr >> 12) & 0xF) as u8;
-        let imm4 = (instr >> 16) & 0xF;
-        let imm12 = instr & 0xFFF;
-        let imm16 = (imm4 << 12) | imm12;
+    fn decode_str_imm(&self, instr: u32) -> Option<(u8, u8, i64)> {
+        let inst = Self::decode(instr)?;
 
-        Some((rd, imm16))
+        match (inst.opcode, inst.operands) {
+            (
+                Opcode::STR,
+                [Operand::Reg(rt), Operand::RegDerefPreindexOffset(rn, imm, add, false), ..],
+            ) => {
+                let imm = i64::from(imm);
+
+                Some((rt.number(), rn.number(), if add { imm } else { -imm }))
+            }
+            _ => None,
+        }
     }
 
     /// Decodes SUB register instruction.
     /// SUB Rd, Rn, Rm
     /// Returns (Rn, Rm, Rd)
-    pub const fn decode_sub_reg(&self, instr: u32) -> Option<(u8, u8, u8)> {
-        // SUB (register): cond 0000 010S nnnn dddd 0000 0000 mmmm
-        if (instr & 0x0FE00FF0) != 0x00400000 {
-            return None;
+    fn decode_sub_reg(&self, instr: u32) -> Option<(u8, u8, u8)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (Opcode::SUB, [Operand::Reg(rd), Operand::Reg(rn), Operand::Reg(rm), ..]) => {
+                Some((rn.number(), rm.number(), rd.number()))
+            }
+            _ => None,
         }
-
-        let rn = ((instr >> 16) & 0xF) as u8;
-        let rd = ((instr >> 12) & 0xF) as u8;
-        let rm = (instr & 0xF) as u8;
-
-        Some((rn, rm, rd))
     }
 
-    /// Checks if instruction is BX LR (return)
-    pub const fn is_bx_lr(&self, instr: u32) -> bool {
-        // BX LR: 0xE12FFF1E
-        (instr & 0x0FFFFFFF) == 0x012FFF1E
+    fn decode_branch_reg(&self, instr: u32) -> Option<(Opcode, u8)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands[0]) {
+            (op @ (Opcode::BX | Opcode::BLX), Operand::Reg(rm)) => Some((op, rm.number())),
+            _ => None,
+        }
     }
 
-    const fn decode_ldr_pc(&self, instr: u32, pc: u64) -> Option<(u8, u64)> {
-        if (instr & 0x0C5F0000) != 0x041F0000 {
-            return None;
+    fn decode_ldr_imm(&self, instr: u32) -> Option<(u8, u8, i64)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (
+                Opcode::LDR,
+                [Operand::Reg(rt), Operand::RegDerefPreindexOffset(rn, imm, add, false), ..],
+            ) if rn.number() != 15 => {
+                let imm = i64::from(imm);
+
+                Some((rt.number(), rn.number(), if add { imm } else { -imm }))
+            }
+            _ => None,
         }
-
-        let u_bit = (instr >> 23) & 1;
-        let rd = ((instr >> 12) & 0xF) as u8;
-        let imm12 = instr & 0xFFF;
-
-        let arm_pc = pc + 8;
-        let target_addr = if u_bit == 1 {
-            arm_pc.wrapping_add(imm12 as u64)
-        } else {
-            arm_pc.wrapping_sub(imm12 as u64)
-        };
-
-        Some((rd, target_addr))
     }
 
-    const fn decode_bl(&self, instr: u32, pc: u64) -> Option<u64> {
-        let opcode = instr & 0x0F000000;
+    fn decode_ldr_pc(&self, instr: u32, pc: u64) -> Option<(u8, u64)> {
+        let inst = Self::decode(instr)?;
 
-        if opcode != 0x0A000000 && opcode != 0x0B000000 {
-            return None;
+        match (inst.opcode, inst.operands) {
+            (
+                Opcode::LDR,
+                [Operand::Reg(rd), Operand::RegDerefPreindexOffset(rn, imm, add, false), ..],
+            ) if rn.number() == 15 => {
+                let arm_pc = pc + 8;
+                let imm = u64::from(imm);
+
+                Some((
+                    rd.number(),
+                    if add { arm_pc.wrapping_add(imm) } else { arm_pc.wrapping_sub(imm) },
+                ))
+            }
+            _ => None,
         }
-
-        let mut offset = (instr & 0x00FFFFFF) as i32;
-        if offset & 0x00800000 != 0 {
-            offset |= !0x00FFFFFF;
-        }
-
-        let arm_pc = pc + 8;
-        Some(arm_pc.wrapping_add((offset * 4) as u64))
     }
 
-    const fn decode_mov(&self, instr: u32) -> Option<(u8, u8)> {
-        if (instr & 0x0FE00FF0) == 0x01A00000 {
-            let rd = ((instr >> 12) & 0xF) as u8;
-            let rm = (instr & 0xF) as u8;
-            return Some((rm, rd));
-        }
-        None
+    fn movw_movt(&self, offset: usize) -> Option<(u8, u32)> {
+        let (rd, lo) = self.decode_movw(self.read_u32(offset)?)?;
+
+        (offset + 4..self.data.len()).step_by(4).take(16).find_map(|off| {
+            let (hi_rd, hi) = self.decode_movt(self.read_u32(off)?)?;
+
+            (hi_rd == rd).then_some((rd, (hi << 16) | lo))
+        })
     }
 
-    const fn is_prologue(&self, instr: u32) -> bool {
+    fn decode_branch(&self, instr: u32, pc: u64) -> Option<(Opcode, u64)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands[0]) {
+            (op @ (Opcode::B | Opcode::BL), Operand::BranchOffset(imm)) => {
+                Some((op, pc.wrapping_add(i64::from(imm).wrapping_mul(4) as u64)))
+            }
+            (Opcode::BLX, Operand::BranchThumbOffset(imm)) => Some((
+                Opcode::BLX,
+                (pc + 8).wrapping_add(i64::from(imm).wrapping_mul(2) as u64) | 1,
+            )),
+            _ => None,
+        }
+    }
+
+    pub fn encode_blx(&self, offset: usize, target: u64) -> Option<[u8; 4]> {
+        const BLX: u32 = 0xFA000000;
+
+        let delta = target.wrapping_sub(self.off_to_va(offset)? + 8) as u32;
+
+        Some((BLX | (delta >> 1 & 1) << 24 | delta >> 2 & 0xFFFFFF).to_le_bytes())
+    }
+
+    fn decode_mov(&self, instr: u32) -> Option<(u8, u8)> {
+        let inst = Self::decode(instr)?;
+
+        match (inst.opcode, inst.operands) {
+            (Opcode::MOV, [Operand::Reg(rd), Operand::Reg(rm), ..]) => {
+                Some((rm.number(), rd.number()))
+            }
+            _ => None,
+        }
+    }
+
+    fn is_prologue(&self, instr: u32) -> bool {
+        let Some(inst) = Self::decode(instr) else { return false };
+
         // PUSH with LR: STMDB SP!, {..., LR}
-        (instr & 0xFFFF0000) == 0xE92D0000 && (instr & (1 << 14)) != 0
+        matches!(
+            (inst.opcode, inst.condition, inst.operands),
+            (Opcode::STM(false, true, false, false), ConditionCode::AL, [Operand::RegWBack(rn, true), Operand::RegList(list), ..])
+                if rn.number() == 13 && list & (1 << 14) != 0
+        )
     }
 
     fn find_string(&self, target: &str) -> Option<usize> {
@@ -146,17 +217,17 @@ impl ArmAnalyzer {
         for offset in (0..len.saturating_sub(8)).step_by(4) {
             let instr1 = self.read_u32(offset)?;
 
-            if !self.is_movw_imm(instr1, low16) {
+            let Some((reg, imm)) = self.decode_movw(instr1) else { continue };
+
+            if imm != u32::from(low16) {
                 continue;
             }
-
-            let reg = self.get_movw_reg(instr1);
 
             let end = (offset + 20 * 4).min(len);
             for lookahead_offset in (offset + 4..end).step_by(4) {
                 let instr2 = self.read_u32(lookahead_offset)?;
 
-                if self.is_movt_imm(instr2, high16) && self.get_movt_reg(instr2) == reg {
+                if self.decode_movt(instr2) == Some((reg, u32::from(high16))) {
                     return Some(offset);
                 }
             }
@@ -174,38 +245,6 @@ impl ArmAnalyzer {
         }
 
         None
-    }
-
-    const fn is_movw_imm(&self, instr: u32, imm16: u16) -> bool {
-        if (instr & 0x0FF00000) != 0x03000000 {
-            return false;
-        }
-
-        let imm4 = (instr >> 16) & 0xF;
-        let imm12 = instr & 0xFFF;
-        let decoded_imm16 = (imm4 << 12) | imm12;
-
-        decoded_imm16 == imm16 as u32
-    }
-
-    const fn is_movt_imm(&self, instr: u32, imm16: u16) -> bool {
-        if (instr & 0x0FF00000) != 0x03400000 {
-            return false;
-        }
-
-        let imm4 = (instr >> 16) & 0xF;
-        let imm12 = instr & 0xFFF;
-        let decoded_imm16 = (imm4 << 12) | imm12;
-
-        decoded_imm16 == imm16 as u32
-    }
-
-    const fn get_movw_reg(&self, instr: u32) -> u8 {
-        ((instr >> 12) & 0xF) as u8
-    }
-
-    const fn get_movt_reg(&self, instr: u32) -> u8 {
-        ((instr >> 12) & 0xF) as u8
     }
 
     fn find_function_start(&self, from_offset: usize) -> Option<usize> {
@@ -339,67 +378,28 @@ impl ArchAnalyzer for ArmAnalyzer {
         self.find_function_start(xref)
     }
 
-    fn find_call_arg_from_string(&self, s: &str, arg_idx: u8) -> Option<u64> {
-        let xref = self.str_xref(s)?;
-        let len = self.data.len();
-
-        for off in (xref..len).step_by(4) {
-            let instr = self.read_u32(off)?;
-
-            if self.decode_bl(instr, 0).is_some() {
-                return self.reg_value(off, arg_idx, 50);
-            }
-        }
-
-        None
-    }
-
     fn bl_target(&self, offset: usize) -> Option<u64> {
         let instr = self.read_u32(offset)?;
         let pc = self.off_to_va(offset)?;
-        self.decode_bl(instr, pc)
+        self.decode_branch(instr, pc).map(|(_, target)| target)
     }
 
-    fn b_target(&self, offset: usize) -> Option<u64> {
-        self.bl_target(offset)
+    fn prev_bl_from_off(&self, offset: usize) -> Option<usize> {
+        (0..offset).step_by(4).rev().find(|&off| {
+            self.read_u32(off)
+                .and_then(|instr| self.decode_branch(instr, 0))
+                .is_some_and(|(op, _)| matches!(op, Opcode::BL | Opcode::BLX))
+        })
     }
 
-    fn next_bl_from_off(&self, offset: usize) -> Option<usize> {
-        let len = self.data.len();
+    fn mov_imm(&self, offset: usize) -> Option<(u8, u64)> {
+        let instr = self.read_u32(offset)?;
 
-        for off in (offset..len).step_by(4) {
-            let instr = self.read_u32(off)?;
-
-            let opcode = instr & 0x0F000000;
-            if opcode != 0x0B000000 {
-                continue;
-            }
-
-            if self.decode_bl(instr, 0).is_some() {
-                return Some(off);
-            }
-        }
-
-        None
+        self.decode_movw(instr).map(|(rd, imm)| (rd, u64::from(imm)))
     }
 
-    fn next_b_from_off(&self, offset: usize) -> Option<usize> {
-        let len = self.data.len();
-
-        for off in (offset..len).step_by(4) {
-            let instr = self.read_u32(off)?;
-
-            let opcode = instr & 0x0F000000;
-            if opcode != 0x0A000000 {
-                continue;
-            }
-
-            if self.decode_bl(instr, 0).is_some() {
-                return Some(off);
-            }
-        }
-
-        None
+    fn str_imm(&self, offset: usize) -> Option<(u8, u8, i64)> {
+        self.decode_str_imm(self.read_u32(offset)?)
     }
 
     fn str_xref(&self, target_str: &str) -> Option<usize> {
@@ -408,6 +408,74 @@ impl ArchAnalyzer for ArmAnalyzer {
 
     fn fn_from_off(&self, offset: usize) -> Option<usize> {
         self.find_function_start(offset)
+    }
+
+    fn insn(&self, offset: usize) -> Option<Insn> {
+        let instr = self.read_u32(offset)?;
+        let va = self.off_to_va(offset)?;
+        let kind = if let Some((op, target)) = self.decode_branch(instr, va) {
+            if op == Opcode::B { InsnKind::Branch(target) } else { InsnKind::Call(target) }
+        } else if let Some((op, rm)) = self.decode_branch_reg(instr) {
+            if op == Opcode::BX { InsnKind::BranchReg(rm) } else { InsnKind::CallReg(rm) }
+        } else if let Some((rd, imm)) = self.decode_movw(instr) {
+            InsnKind::MovImm { rd, imm: u64::from(imm) }
+        } else if let Some((rt, addr)) = self.decode_ldr_pc(instr, va) {
+            InsnKind::Literal { rt, addr }
+        } else if let Some((rt, rn, imm)) = self.decode_ldr_imm(instr) {
+            InsnKind::Load { rt, rn, imm }
+        } else if let Some((rt, rn, imm)) = self.decode_str_imm(instr) {
+            InsnKind::Store { rt, rn, imm }
+        } else {
+            InsnKind::Other
+        };
+        let rd = Self::decode(instr).and_then(|inst| match (inst.opcode, inst.operands[0]) {
+            (
+                Opcode::ADD
+                | Opcode::AND
+                | Opcode::EOR
+                | Opcode::LDR
+                | Opcode::MOV
+                | Opcode::MOVT
+                | Opcode::MVN
+                | Opcode::ORR
+                | Opcode::SUB,
+                Operand::Reg(rd),
+            ) => Some(rd.number()),
+            _ => None,
+        });
+
+        Some(Insn { off: offset, va, len: 4, kind, rd })
+    }
+
+    fn global(&self, offset: usize) -> Option<(u8, u64)> {
+        let va = self.off_to_va(offset)?;
+
+        if let Some((rt, pool)) = self.decode_ldr_pc(self.read_u32(offset)?, va) {
+            return Some((rt, u64::from(self.read_u32(self.va_to_off(pool)?)?)));
+        }
+
+        self.movw_movt(offset).map(|(rd, value)| (rd, u64::from(value)))
+    }
+
+    fn insns(&self, range: Range<usize>) -> Insns<'_> {
+        Insns::new(self, range)
+    }
+
+    fn encode_bl(&self, offset: usize, target: u64) -> Option<[u8; 4]> {
+        self.encode_branch(offset, target, 0xEB000000)
+    }
+
+    fn encode_b(&self, offset: usize, target: u64) -> Option<[u8; 4]> {
+        self.encode_branch(offset, target, 0xEA000000)
+    }
+
+    fn encode_ret(&self, value: u16) -> Vec<u8> {
+        let mov = match value {
+            0..=0xFF => 0xE3A00000 | u32::from(value),
+            _ => 0xE3000000 | u32::from(value >> 12) << 16 | u32::from(value & 0xFFF),
+        };
+
+        [mov, 0xE12FFF1E].iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 
     fn data(&self) -> &[u8] {
