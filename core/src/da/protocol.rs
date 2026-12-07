@@ -68,8 +68,6 @@ pub struct PacketHeader {
 }
 
 impl PacketHeader {
-    pub const SIZE: usize = size_of::<Self>();
-
     pub const fn new(data_type: DataType, length: u32) -> Self {
         Self { magic: MAGIC, data_type, length }
     }

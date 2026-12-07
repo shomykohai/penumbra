@@ -55,8 +55,12 @@ pub fn derive_to_bytes(input: TokenStream) -> TokenStream {
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
     let expanded = quote! {
+        impl #impl_generics #name #ty_generics #where_clause {
+            pub const SIZE: usize = #size;
+        }
+
         impl #impl_generics crate::traits::ToBytes for #name #ty_generics #where_clause {
-            const SIZE: usize = #size;
+            const SIZE: usize = Self::SIZE;
             type Output = [u8; #size];
 
             fn to_bytes(&self) -> Self::Output {
