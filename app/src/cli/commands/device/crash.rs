@@ -3,19 +3,20 @@
     SPDX-FileCopyrightText: 2026 Shomy
 */
 
-use std::time::{Duration, Instant};
-
 use anyhow::{Result, bail};
 use clap::Args;
 use log::{error, info};
 use penumbra::{Device, MtkPort, PlProtocol};
 
 use crate::cli::DeviceCommand;
-use crate::cli::common::{CONN_DA, CommandMetadata};
+use crate::cli::common::{CONN_BR, CONN_DA, CommandMetadata};
 use crate::cli::state::PersistedDeviceState;
 
 #[derive(Args, Debug)]
-pub struct CrashArgs {}
+pub struct CrashArgs {
+    #[arg(long = "exploit")]
+    pub exploit: bool,
+}
 
 impl CommandMetadata for CrashArgs {
     fn about() -> &'static str {
@@ -45,11 +46,6 @@ impl DeviceCommand for CrashArgs {
 
         pl.send_da(&dummy_data, data_len, 0, data_len).ok();
 
-        let _last_seen = Instant::now();
-        let _sleep_timeout = Duration::from_millis(500);
-        let _timeout = Duration::from_secs(5);
-        let _start = Instant::now();
-
         info!("Waiting for MTK device...");
 
         if let Err(e) = port.reenumerate(0x0E8D, 0x0003) {
@@ -60,6 +56,12 @@ impl DeviceCommand for CrashArgs {
         let mut pl = PlProtocol::new(port);
 
         pl.handshake()?;
+
+        if self.exploit {
+            pl.exploit()?;
+        }
+
+        state.flash_mode = CONN_BR;
 
         Ok(())
     }
