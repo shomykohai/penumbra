@@ -135,6 +135,7 @@ cli_commands! {
         WriteOffset(WriteOffArgs),
         ReadOffset(ReadOffArgs),
         Erase(EraseArgs),
+        EraseOffset(EraseOffArgs),
         WriteAll(WriteAllArgs),
         ReadAll(ReadAllArgs),
         Scatter(ScatterArgs),
