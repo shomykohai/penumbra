@@ -1,8 +1,9 @@
 use penumbra_mtk::Storage;
-use penumbra_mtk::storage::{UfsInfo, UfsInfoV2, UfsStorage};
+use penumbra_mtk::storage::{UfsInfo, UfsInfoV1, UfsInfoV2, UfsStorage};
 use penumbra_mtk::traits::FromBytes;
 
 const UFS_XML_RESP: &'static str = include_str!("../files/storage/ufs_resp.xml");
+const UFS_RESP_V1: &'static [u8] = include_bytes!("../files/storage/ufs_resp_v1.bin");
 const UFS_RESP_V2: &'static [u8] = include_bytes!("../files/storage/ufs_resp_v2.bin");
 
 #[test]
@@ -31,6 +32,38 @@ fn test_ufs_invalid_xml() {
     let ufs = UfsStorage::from_xml(invalid_xml);
 
     assert!(ufs.is_err(), "UFS storage parsing should fail for invalid XML");
+}
+
+#[test]
+fn test_ufs_valid_v1() {
+    let ufs =
+        UfsStorage::from_bytes(UFS_RESP_V1).expect("UFS v1 storage should parse successfully");
+
+    match ufs.info {
+        UfsInfo::V1(ref info) => {
+            let cid = b"DONOTLOOKHERE\0\0\0";
+            assert_eq!(&info.cid, cid, "CID should match expected value");
+        }
+        _ => panic!("Expected UfsInfo::V2"),
+    }
+
+    assert_eq!(ufs.block_size(), 0x1000, "Block size should be 0x1000");
+    assert_eq!(ufs.total_size(), 0xEE4800000, "Total size should be 0xEE4800000");
+    assert_eq!(ufs.get_pl1_size(), 0x400000, "PL1 size should be 0x400000");
+    assert_eq!(ufs.get_pl2_size(), 0x400000, "PL2 size should be 0x400000");
+    assert_eq!(ufs.get_user_size(), 0xEE4000000, "User size should be 0xEE4000000");
+    assert_eq!(ufs.get_rpmb_size(), 0, "RPMB size should be 0");
+}
+
+#[test]
+fn test_ufs_invalid_v1() {
+    let invalid_data = [0u8; 4];
+
+    let ufs_v2 = UfsInfoV1::from_bytes(&invalid_data);
+    assert!(ufs_v2.is_none(), "UFS V1 storage parsing should fail for invalid data");
+
+    let ufs = UfsStorage::from_bytes(&invalid_data);
+    assert!(ufs.is_none(), "UFS storage parsing should fail for invalid data");
 }
 
 #[test]
