@@ -53,3 +53,4 @@ scripts/*.img
 /vendor
 /.cargo
 result
+/acon
