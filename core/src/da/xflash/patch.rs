@@ -7,6 +7,7 @@ const EXT_LOADER: &[u8] = include_bytes!("../../../payloads/extloader_v5.bin");
 
 use hacc::DaEntry;
 use log::{debug, info, warn};
+use memchr::memmem;
 
 use crate::da::xflash::Cmd;
 use crate::error::{Result, XFlashErrorKind};
@@ -16,23 +17,27 @@ use crate::utils::hash::hash;
 use crate::utils::patching::*;
 
 pub fn patch_da(da: &mut DaEntry) -> Result<()> {
+    let hash_pos = da.hash_offset();
+    let hash_type = da.get_hash_type();
+
     patch_da2(da)?;
+
+    if let Some(hash_pos) = hash_pos {
+        let hash = hash(hash_type, da.da2_code());
+
+        debug!("New DA1 hash: {hash:X?}");
+
+        patch(da.da1_data_mut(), hash_pos, &hash)?;
+    } else {
+        warn!("Could not find DA1 hash position, skipping hash patching");
+    }
+
     patch_da1(da)
 }
 
 pub fn patch_da1(da: &mut DaEntry) -> Result<()> {
-    let Some(hash_pos) = da.hash_offset() else {
-        warn!("Could not find DA1 hash position, skipping patching");
-        return Ok(());
-    };
-
-    let hash = hash(da.get_hash_type(), da.da2_code());
-
-    debug!("New DA1 hash: {hash:X?}");
-
     let data = da.da1_data_mut();
 
-    patch(data, hash_pos, &hash)?;
     patch_u32(data, XFlashErrorKind::DaHashMismatch as u32, 0)
         .map(|_| info!("Patched DA1 hash check"))
         .ok();
