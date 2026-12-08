@@ -3,7 +3,7 @@
 <!-- Describe for what this PR is for.
 
 If this PR closes an open issue, please reference it.
-Prefix the title of the PR with either `tui:`, `core:`, or `docs:` depending on
+Prefix the title of the PR with either `tui:`, `cli:`, `core:`, or `docs:` depending on
 which part of the codebase is affected.
 If the PR is not code related, follow the style guide in the contributing document.
 
@@ -21,3 +21,4 @@ If the PR is not code related, follow the style guide in the contributing docume
 - [ ] This PR fixes an issue. <!-- Please reference the issue -->
 - [ ] This PR includes breaking changes.
 - [ ] This PR is not code related (e.g. README, Documentation)
+- [ ] This PR is not generated with an LLM <!-- The PR won't get accepted otherwise -->

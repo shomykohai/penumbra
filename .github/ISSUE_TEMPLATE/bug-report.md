@@ -35,4 +35,15 @@ Attach here any log file, the files you used to reproduce the bug,
 or any other relevant file.
 If applicable, add screenshots to help explain your problem. 
 
+Possibly, get logs with the following flags in antumbra:
+
+`-v -l debug --usb-log`
+
+and attach `antumbra.log` and `da.log` (if not empty)
+
 -->
+
+## Prerequisites
+- [ ] I've searched existing issues and this hasn't been reported before
+- [ ] I've ensured I am using the latest version or the latest available nightly build
+- [ ] I did not use an LLM to write this issue
