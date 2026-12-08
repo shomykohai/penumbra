@@ -36,6 +36,17 @@ This means your device also has SLA on!
 
 Unfortunately for you, this means you're in BROM and you'll need to get online auth from paid tools, or hope for future exploits.
 
+### I get an error message about my DA File not containing a compatible DA, what should I do?
+
+As stated in the [[Download Agent]] section, the `.bin` file passed to the tool is a collection of SUB-DAs.
+A single DA file can contain multiple binaries for many chips (hence why AllInOne DAs exist).
+
+Penumbra will match the HW code of your device, such as `0x1371` against the various entries present in the DA file.
+If the DA file doesn't contain a single entry for your device, it's impossible to proceed.
+
+If instead you're 100% sure the DA contains an entry for your device, you might have encountered a bug, in which case
+please report it.
+
 ### I get an error about DA SLA, what should I do?
 
 If you get an error like "DA SLA signature rejected (dummy), can't proceed!", it means your DA implements DA SLA, a security mesaure like BROM SLA, where a challenge is signed by the host and the DA verifies it.
