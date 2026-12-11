@@ -57,7 +57,7 @@ pub fn patch_da2(da: &mut DaEntry) -> Result<()> {
     patch_boot_to(data, &analyzer)?;
     patch_anti_rollback(data).map(|_| info!("Patched DA2 anti-rollback.")).ok();
     patch_da_sla(data, &analyzer)?;
-    patch_security(data, &analyzer)?;
+    patch_sec_policy(data, &analyzer)?;
     patch_u32(data, 0x4340F003, 0x300F003)
         .map(|_| info!("Patched DA2 cmd loop error handling."))
         .ok();
@@ -72,21 +72,31 @@ fn patch_anti_rollback(data: &mut [u8]) -> Result<usize> {
     patch_u32(data, XFlashErrorKind::DaVersionAntiRollbackError as u32, 0)
 }
 
-/// Disables security checks in DA2 in `cmd_download`, `cmd_format`, `cmd_write_data`
-fn patch_security(da: &mut [u8], analyzer: &Analyzer) -> Result<()> {
-    let Some(security) = analyzer
-        .str_xref("cmd_download")
-        .and_then(|off| analyzer.insns_from(off).calls().nth(1))
-        .and_then(|va| analyzer.va_to_off(va))
-    else {
-        warn!("Could not patch security!");
+/// Forces the default sec policy, and forces it to be permissive.
+fn patch_sec_policy(da: &mut [u8], analyzer: &Analyzer) -> Result<()> {
+    const POLICY_STR: &str = "[SEC_POLICY] reached the end, use default policy";
+    const POLICY: usize = 0x14;
+
+    let data = analyzer.data();
+
+    let default =
+        memmem::find(data, b"default\0").and_then(|off| analyzer.off_to_va(off)).and_then(|va| {
+            /* The policy has up to 4 names, and `default` always fills the first one only */
+            let mut part_name = [0u8; 8];
+            part_name[4..].copy_from_slice(&(va as u32).to_le_bytes());
+            memmem::find(data, &part_name)
+        });
+
+    let (Some(lookup), Some(default)) = (analyzer.fn_from_str(POLICY_STR), default) else {
+        warn!("Could not patch DA2 security policy!");
         return Ok(());
     };
 
-    // movs r3, #0x1 -> movs r3, #0x0
-    patch(da, security, &0x2300_u16.to_le_bytes())?;
+    // movs r0, #0; bx lr
+    patch(da, lookup, &[0x00, 0x20, 0x70, 0x47])?;
+    patch(da, default + POLICY, &[0; 4])?;
 
-    info!("Patched DA2 to skip security check.");
+    info!("Patched DA2 security policy!");
 
     Ok(())
 }
