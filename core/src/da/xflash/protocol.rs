@@ -235,9 +235,8 @@ impl XFlash {
 
         let sync_byte = port.read_u8()?;
 
-        port.set_timeout(MIN_TIMEOUT)?;
-
         if sync_byte != 0xC0 {
+            port.set_timeout(MIN_TIMEOUT)?;
             return Err(ProtocolError::InvalidSyncByte.into());
         }
 
@@ -264,7 +263,9 @@ impl XFlash {
 
         self.send_data(port, &[&Cmd::SetupHwInitParams.to_bytes(), &[0u8; 4]])?;
 
-        status_any!(self, port, Cmd::SyncSignal as u32)?;
+        let result = status_any!(self, port, Cmd::SyncSignal as u32);
+        port.set_timeout(MIN_TIMEOUT)?;
+        result?;
 
         info!("Received DA1 sync signal.");
 
