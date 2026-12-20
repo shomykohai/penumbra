@@ -707,7 +707,8 @@ impl DownloadProtocol for Xml {
             BootMode::Normal | BootMode::HomeScreen => self.shutdown(port),
             mode => {
                 let xml_mode: &str = mode.into();
-                xmlcmd_e!(self, port, SetBootMode, xml_mode, "USB", "ON", "ON")
+                xmlcmd_e!(self, port, SetBootMode, xml_mode, "USB", "ON", "ON")?;
+                self.shutdown(port)
             }
         }
     }
