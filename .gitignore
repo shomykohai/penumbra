@@ -54,3 +54,4 @@ scripts/*.img
 /.cargo
 result
 /acon
+/*.bin
