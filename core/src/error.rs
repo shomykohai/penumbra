@@ -216,6 +216,14 @@ pub enum ExploitError {
     Carbonara(#[from] CarbonaraError),
     #[error("HeapBait error: {0}")]
     HeapBait(#[from] HeapBaitError),
+    #[error("DramRepair error: {0}")]
+    DramRepair(#[from] DramRepairError),
+}
+
+#[derive(Debug, Error)]
+pub enum DramRepairError {
+    #[error("Expected command: {}, received: {}", .0, .1)]
+    UnexpectedCommand(&'static str, String),
 }
 
 #[derive(Debug, Error)]
