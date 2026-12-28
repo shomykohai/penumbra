@@ -156,6 +156,12 @@ pub struct GetHwInfo {
 }
 
 #[derive(XmlCommand)]
+pub struct ReadPartitionTable {
+    #[xml(tag = "target_file", value = "MEM://0x0:0x200000")]
+    target_file: &'static str,
+}
+
+#[derive(XmlCommand)]
 pub struct ReadPartition {
     #[xml(tag = "partition")]
     partition: String,

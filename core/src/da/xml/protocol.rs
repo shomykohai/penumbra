@@ -19,7 +19,7 @@ use crate::da::DownloadProtocolExt;
 #[cfg(feature = "exploits")]
 use crate::da::extensions::{self, RpmbInfo};
 use crate::da::protocol::{DataType, NOOP_PROGRESS, PacketHeader};
-use crate::da::storage::{get_aux_gpt_parts, get_gpt_parts};
+use crate::da::storage::{add_gpt_parts, get_aux_gpt_parts, get_gpt_parts};
 use crate::da::xml::cmd::{
     BootTo,
     CMD_DOWNLOAD_FILE,
@@ -37,7 +37,7 @@ use crate::da::xml::cmd::{
 use crate::da::xml::exts;
 #[cfg(feature = "exploits")]
 use crate::da::xml::patch;
-use crate::da::xml::storage::detect_storage;
+use crate::da::xml::storage::{detect_storage, get_part_table};
 use crate::da::xml::{
     CMD_FILE_SYSTEM_OP,
     CMD_PROGRESS_REPORT,
@@ -868,15 +868,15 @@ impl DownloadProtocol for Xml {
             return vec![].into_iter();
         };
 
-        let parts = if !storage.kind().is_nand() {
-            let aux = get_aux_gpt_parts(&storage);
-            let mut parts = aux.to_vec();
-            let mut gpt_parts = get_gpt_parts(self, port, &storage);
-
-            parts.append(&mut gpt_parts);
-            parts
-        } else {
-            vec![]
+        let parts = match get_part_table(self, port) {
+            Some(parts) if !storage.kind().is_nand() => add_gpt_parts(&storage, parts),
+            Some(parts) => parts,
+            None if !storage.kind().is_nand() => {
+                let mut parts = get_aux_gpt_parts(&storage).to_vec();
+                parts.append(&mut get_gpt_parts(self, port, &storage));
+                parts
+            }
+            None => vec![],
         };
 
         parts.into_iter()

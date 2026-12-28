@@ -18,20 +18,18 @@ pub(super) fn get_aux_gpt_parts(storage: &StorageKind) -> [Partition; 2] {
     ]
 }
 
-pub(super) fn add_gpt_parts(storage: &StorageKind, parts: Vec<Partition>) -> Vec<Partition> {
+pub(super) fn add_gpt_parts(storage: &StorageKind, mut parts: Vec<Partition>) -> Vec<Partition> {
     let user_section = storage.get_user_part();
     let gpt_size = GPT_SIZE as u64;
+    let user_start = parts.iter().position(|part| part.kind == user_section).unwrap_or(parts.len());
 
-    let mut wrapped = Vec::with_capacity(parts.len() + 2);
-
-    wrapped.push(Partition::new("PGPT", gpt_size, 0, user_section));
-    wrapped.extend(parts);
+    parts.insert(user_start, Partition::new("PGPT", gpt_size, 0, user_section));
 
     if let Some(offset) = storage.get_user_size().checked_sub(gpt_size) {
-        wrapped.push(Partition::new("SGPT", gpt_size, offset, user_section));
+        parts.push(Partition::new("SGPT", gpt_size, offset, user_section));
     }
 
-    wrapped
+    parts
 }
 
 pub(super) fn get_gpt_parts<P: MtkPort, D: DownloadProtocol>(

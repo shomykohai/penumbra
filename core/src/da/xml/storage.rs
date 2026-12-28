@@ -4,11 +4,12 @@
 */
 use log::debug;
 
-use crate::da::xml::Xml;
 use crate::da::xml::cmd::{GetHwInfo, XmlCmdLifetime};
+use crate::da::xml::{ReadPartitionTable, Xml};
 use crate::port::MtkPort;
 use crate::storage::{EmmcStorage, StorageKind, UfsStorage};
-use crate::utils::xml::get_tag;
+use crate::utils::xml::{get_node_hex, get_nodes, get_tag, parse_node_path, parse_xml};
+use crate::{DownloadProtocol, Partition, Storage};
 
 pub fn detect_storage<P: MtkPort>(xml: &mut Xml, port: &mut P) -> Option<StorageKind> {
     xmlcmd!(xml, port, GetHwInfo).ok();
@@ -37,4 +38,26 @@ pub fn detect_storage<P: MtkPort>(xml: &mut Xml, port: &mut P) -> Option<Storage
     }
 
     None
+}
+
+pub fn get_part_table<P: MtkPort>(xml: &mut Xml, port: &mut P) -> Option<Vec<Partition>> {
+    xmlcmd!(xml, port, ReadPartitionTable).ok()?;
+    let table = xml.get_upload_file_resp(port).ok()?;
+    xml.lifetime_ack(port, XmlCmdLifetime::CmdEnd).ok()?;
+
+    let storage = xml.get_storage(port)?;
+    let root = parse_xml(&table).ok()?;
+
+    let nodes = get_nodes(&root, "pt").ok()?;
+    let mut parts = Vec::with_capacity(nodes.len());
+
+    for pt in nodes {
+        let name = &parse_node_path(pt, "name").ok()?.content;
+        let address = get_node_hex(pt, "start").ok()?;
+        let size = get_node_hex(pt, "size").ok()?;
+
+        parts.push(Partition::new(name, size, address, storage.get_part_kind(name)));
+    }
+
+    Some(parts)
 }
