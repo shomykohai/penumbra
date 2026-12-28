@@ -190,7 +190,23 @@ fn boot_slot(name: &str) -> BootPartition {
 }
 
 pub fn is_pl_part(name: &str) -> bool {
-    matches!(name, "preloader" | "preloader_backup")
+    matches!(name, "preloader" | "preloader_backup" | "preloader_a" | "preloader_b")
+}
+
+pub fn is_boot_part(name: &str) -> bool {
+    matches!(
+        name,
+        "rot_boot_fmc"
+            | "rot_boot_fw"
+            | "rot_boot_fmc_a"
+            | "rot_boot_fmc_b"
+            | "rot_boot_fw_a"
+            | "rot_boot_fw_b"
+            | "boot_layout_a"
+            | "boot_layout_b"
+            | "debug_cert_a"
+            | "debug_cert_b"
+    ) || is_pl_part(name)
 }
 
 pub fn is_sparse(magic: &[u8]) -> bool {
