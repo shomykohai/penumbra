@@ -4,6 +4,7 @@
 */
 
 use enum_dispatch::enum_dispatch;
+use hacc::{BOOTCTRL_SLOT_B_SUFFIX, BootPartition};
 
 use super::{EmmcPartition, UfsPartition};
 use crate::error::PenumbraError;
@@ -167,6 +168,25 @@ pub trait Storage {
     fn get_pl2_size(&self) -> u64;
     fn get_user_size(&self) -> u64;
     fn get_rpmb_size(&self) -> u64;
+
+    fn get_part_kind(&self, name: &str) -> PartitionKind {
+        if !is_boot_part(name) {
+            return self.get_user_part();
+        }
+
+        match boot_slot(name) {
+            BootPartition::A => self.get_pl_part1(),
+            BootPartition::B => self.get_pl_part2(),
+        }
+    }
+}
+
+fn boot_slot(name: &str) -> BootPartition {
+    if name == "preloader_backup" || name.ends_with(BOOTCTRL_SLOT_B_SUFFIX) {
+        BootPartition::B
+    } else {
+        BootPartition::A
+    }
 }
 
 pub fn is_pl_part(name: &str) -> bool {
