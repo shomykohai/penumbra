@@ -55,7 +55,7 @@ use crate::da::xml::{
 use crate::da::{DaLogLevel, DaProtocolParams};
 use crate::error::{AuthError, PenumbraError, ProtocolError, XmlError, XmlErrorKind};
 #[cfg(feature = "exploits")]
-use crate::exploit::{Carbonara, HeapBait, Unfused};
+use crate::exploit::{Carbonara, HeapBait, Unfused, DramRepair};
 use crate::port::{MAX_TIMEOUT, MIN_TIMEOUT, MtkPort};
 use crate::storage::Partitions;
 use crate::traits::{
@@ -610,6 +610,7 @@ impl DownloadProtocol for Xml {
         self.upload_stage1(port, da)?;
 
         exploit!(Carbonara, self, port, da);
+        exploit!(DramRepair, self, port, da);
 
         let da2_addr = da.da2().addr();
         let da2_code = da.da2_code();
